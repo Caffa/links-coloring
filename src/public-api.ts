@@ -151,15 +151,20 @@ export function emitRecolorEvent(
  * index, the same completeness rule as lookupCachedColor) are included —
  * that is the set of texts whose on-screen color is already pinned. Keys are
  * the cleaned (prefix-stripped, lowercased) link text used as the cache-key
- * suffix. If several cache keys map to the same cleaned text (rare: possible
- * across cache generations), the first entry wins.
+ * suffix. If several cache keys map to the same cleaned text (rare, but
+ * expected after a palette/seed change while old-generation entries are still
+ * cached), the last entry wins: cache iteration follows recency, so the newer
+ * generation's color supersedes the older one.
  */
 export function buildTargetColorMap(): Map<string, string> {
 	const result = new Map<string, string>();
 	for (const [cacheKey, color] of textColorMap.entries()) {
 		if (!linkPaletteIndexMap.has(cacheKey)) continue;
 		const text = extractLinkTextFromCacheKey(cacheKey);
-		if (text && !result.has(text)) result.set(text, color);
+		// Unconditional set: with duplicate generations in the cache the last
+		// (newest) entry must win — a keep-first check would pin the outdated
+		// pre-change color until eviction.
+		if (text) result.set(text, color);
 	}
 	return result;
 }
