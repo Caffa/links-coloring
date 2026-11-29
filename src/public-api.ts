@@ -6,13 +6,39 @@
  * will paint first) without touching caches, usage stats, or collision stats.
  */
 
+import { extractLinkTextFromCacheKey } from "./collision-stats";
 import {
 	computeColorWithoutCaching,
 	computeRandomColorWithoutCaching,
+	linkPaletteIndexMap,
 	lookupCachedColor,
+	textColorMap,
 } from "./color-core";
 import { stripPrefix } from "./color-utils";
 import { type LinkColorSettings } from "./settings-data";
+
+/**
+ * Local mirror of shared-core/types.ts. The shared copy lives in another
+ * repository and is not importable from this plugin's build; defining it
+ * locally is explicitly allowed by the color-match plan.
+ *
+ * Contract version of this plugin's peer-facing API. Bump only on breaking
+ * changes to the plugin-level surface (getColorForLinkText, getVersion,
+ * getTargetColorMap, getColorRevision).
+ */
+export const LINK_COLORER_API_VERSION = 1;
+
+/**
+ * Which implementation is talking: the contract `api` revision this plugin
+ * implements, plus the provider's informational manifest version. Consumers
+ * must gate on `api`, never on a parsed semver of `plugin`.
+ */
+export interface LinkCoreVersion {
+	/** Contract version; consumers compare against their supported range. */
+	api: number;
+	/** Provider manifest version, informational only. */
+	plugin: string;
+}
 
 /** Minimal plugin shape the API needs; keeps this module free of main.ts. */
 interface LinkColorPluginLike {
@@ -113,6 +139,29 @@ export function emitRecolorEvent(
 	reason: 'settings' | 'reroll' | 'auto-reroll',
 ): void {
 	plugin.app.workspace.trigger('link-colorer:recolor', { reason });
+}
+
+/**
+ * Build a map of cleaned link text → rendered color from the current color
+ * cache.
+ *
+ * Pure read: never mutates caches, usage stats, or collision statistics.
+ * Bounded by the in-memory color cache (LRU, at most a few thousand entries);
+ * it never scans the vault. Only complete cache entries (color + palette
+ * index, the same completeness rule as lookupCachedColor) are included —
+ * that is the set of texts whose on-screen color is already pinned. Keys are
+ * the cleaned (prefix-stripped, lowercased) link text used as the cache-key
+ * suffix. If several cache keys map to the same cleaned text (rare: possible
+ * across cache generations), the first entry wins.
+ */
+export function buildTargetColorMap(): Map<string, string> {
+	const result = new Map<string, string>();
+	for (const [cacheKey, color] of textColorMap.entries()) {
+		if (!linkPaletteIndexMap.has(cacheKey)) continue;
+		const text = extractLinkTextFromCacheKey(cacheKey);
+		if (text && !result.has(text)) result.set(text, color);
+	}
+	return result;
 }
 
 /**
