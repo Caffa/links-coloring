@@ -27,7 +27,16 @@ import {
 } from "./settings-data";
 import { LinkColorSettingTab } from "./settings";
 import { CollisionModal } from "./ui/collision-modal";
-import { createPublicApi, createStubApi, disposeApi, emitRecolorEvent, type LinkColorerApi } from "./public-api";
+import {
+	buildTargetColorMap,
+	createPublicApi,
+	createStubApi,
+	disposeApi,
+	emitRecolorEvent,
+	LINK_COLORER_API_VERSION,
+	type LinkColorerApi,
+	type LinkCoreVersion,
+} from "./public-api";
 import {
 	updatePerformanceConfig,
 	getCurrentConfig,
@@ -469,6 +478,11 @@ export default class LinkColorPlugin extends Plugin {
 	editorExtension: Extension;
 	// Public API object; assigned once settings are loaded.
 	api?: LinkColorerApi;
+	// Monotonic counter bumped whenever rendered colors change identity (theme
+	// change via the css-change handler, and every reroll path through
+	// resetColorState). Peer plugins read getColorRevision() to detect that a
+	// previously fetched color map may be stale.
+	private colorRevision = 0;
 	// MutationObservers for reading view / Dataview link coloring (one per preview pane)
 	private readingViewObservers: MutationObserver[] = [];
 	// Whether the plugin is running on Obsidian Mobile
@@ -501,6 +515,56 @@ export default class LinkColorPlugin extends Plugin {
 	 */
 	getColorUsageStats(): Map<string, number> {
 		return getColorUsageMap();
+	}
+
+	/**
+	 * Zero-write color primitive for peer plugins (Phase 1 of the
+	 * link-colorer ↔ various-complements color-match plan).
+	 *
+	 * Cache hits return the exact color the renderer painted for this link
+	 * text; misses are computed deterministically from the text hash (what
+	 * Live Preview will paint first). Calls never mutate caches, usage stats,
+	 * or collision statistics — the same zero-write contract as the stable
+	 * public API object (getApi() / window.linkColorerApi), which this method
+	 * delegates to. Returns undefined (not null) for empty/whitespace text or
+	 * unloaded/disposed state, matching this method's `string | undefined`
+	 * signature.
+	 */
+	getColorForLinkText(text: string): string | undefined {
+		return this.getApi().getColorForLink(text) ?? undefined;
+	}
+
+	/**
+	 * Contract version for peer plugins: which API revision this build
+	 * implements, plus this build's manifest version.
+	 */
+	getVersion(): LinkCoreVersion {
+		return { api: LINK_COLORER_API_VERSION, plugin: this.manifest.version };
+	}
+
+	/**
+	 * Map of cleaned link text → rendered color for links this plugin has
+	 * already colored. Bounded by the in-memory color cache; never scans the
+	 * vault. Uncolored texts are absent — peers should fall back to
+	 * getColorForLinkText for those.
+	 */
+	getTargetColorMap(): Map<string, string> {
+		return buildTargetColorMap();
+	}
+
+	/**
+	 * Monotonic color revision, starting at 0. Bumped on theme change
+	 * (css-change handler) and by resetColorState(), which every reroll path
+	 * (the "Reroll Colors" command, folder-based reroll, auto-reroll) flows
+	 * through. Peers rebuild caches when the number changes.
+	 */
+	getColorRevision(): number {
+		return this.colorRevision;
+	}
+
+	/** Increment the color revision (see getColorRevision). */
+	private bumpColorRevision(): void {
+		this.colorRevision++;
 	}
 
 	/**
@@ -644,6 +708,8 @@ export default class LinkColorPlugin extends Plugin {
 			this.app.workspace.on("css-change", async () => {
 				// Bug 5: Increment dark mode revision to invalidate color cache
 				incrementDarkModeRevision();
+				// Peer-facing signal: the theme change may recolor every link
+				this.bumpColorRevision();
 				// Clear caches so colors are recalculated with the new theme
 				textColorMap.clear();
 				linkPaletteIndexMap.clear();
@@ -964,6 +1030,10 @@ export default class LinkColorPlugin extends Plugin {
 		// collision statistics empty while links are still colored.
 		// Reset auto-reroll check counter
 		fileSwitchesSinceLastRerollCheck = 0;
+		// Peer-facing signal: colors for existing links may change after a
+		// reset. Covers all reroll callers (reroll command, folder-based
+		// reroll, auto-reroll), so no separate bump is needed there.
+		this.bumpColorRevision();
 		console.log("Color state reset");
 	}
 
