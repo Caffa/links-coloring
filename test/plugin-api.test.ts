@@ -9,9 +9,12 @@
  * the same handler-capture mock style as public-api.test.ts.
  */
 import { readFileSync } from "node:fs";
+import type { EditorState } from "@codemirror/state";
+import type { EditorView, ViewUpdate } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import LinkColorPlugin from "../src/main";
+import LinkColorPlugin, { createLinkColorViewClass } from "../src/main";
 import { LINK_COLORER_API_VERSION, buildTargetColorMap } from "../src/public-api";
+import { getCurrentConfig } from "../src/performance-config";
 import {
 	colorUsageMap,
 	getColor,
@@ -361,6 +364,148 @@ describe("plugin color primitive API", () => {
 		const memoized = plugin.getTargetColorMap();
 		// buildTargetColorMap() runs the full O(cache) build the memo skips.
 		expect(memoized).toEqual(buildTargetColorMap());
+	});
+
+	it("view update clears caches on hash-mode change and bumps the revision (empty viewport)", async () => {
+		const { plugin } = await makeLoadedPlugin();
+
+		getColor("Alice", plugin.settings, true);
+		const stale = plugin.getTargetColorMap();
+		expect(stale.size).toBe(1);
+
+		// Settings changed the hash mode; the next CM6 ViewPlugin update()
+		// detects it against lastKnownHashMode.
+		plugin.settings.hashMode = "random";
+
+		// Drive the real view-plugin state class with a fake EditorView whose
+		// viewport is empty: no decorations are built, nothing re-pins.
+		const ViewClass = createLinkColorViewClass(plugin, false);
+		const fakeView = { visibleRanges: [] } as unknown as EditorView;
+		const view = new ViewClass(fakeView);
+		const fakeState = { field: () => undefined } as unknown as EditorState;
+		view.update({
+			docChanged: false,
+			viewportChanged: false,
+			focusChanged: false,
+			startState: fakeState,
+			state: fakeState,
+			view: fakeView,
+		} as unknown as ViewUpdate);
+
+		// The caches were wiped with no pinning pass, so exactly the hash-mode
+		// branch bumped the revision.
+		expect(plugin.getColorRevision()).toBe(1);
+		const after = plugin.getTargetColorMap();
+		expect(after).not.toBe(stale);
+		expect(after.size).toBe(0);
+	});
+
+	it("getTargetColorMap keeps the newest color after a palette change (last entry wins)", async () => {
+		const { plugin } = await makeLoadedPlugin();
+
+		// Generation A: the text pinned under the current palette.
+		getColor("Alice", plugin.settings, true);
+		const genAColor = plugin.getColorForLinkText("Alice")!;
+		const stale = plugin.getTargetColorMap();
+		expect(stale.get("alice")).toBe(genAColor);
+
+		// Palette change without a cache clear: the same cleaned text is pinned
+		// under a NEW cache-key generation while the old-generation entries
+		// stay in the caches. No pinning pass runs, so no bump happens; the
+		// rebuild is forced by the live-size guard (memo 1 entry vs cache 2).
+		plugin.settings.palette = "perceptual_vibrant";
+		const genBColor = getColor("Alice", plugin.settings, true);
+		// Premise for the pin below: the two palettes disagree on this text.
+		expect(genBColor).not.toBe(genAColor);
+
+		const map = plugin.getTargetColorMap();
+		expect(map).not.toBe(stale);
+		expect(map.get("alice")).toBe(genBColor);
+		expect(map.get("alice")).not.toBe(genAColor);
+		// Two cache-key generations collapse to one text entry.
+		expect(map.size).toBe(1);
+	});
+
+	it("getTargetColorMap guard compares the live cache size: stale at-cap swap passes, bare clear rebuilds", async () => {
+		const { plugin } = await makeLoadedPlugin();
+
+		// Small tier in this mock vault: the color caches hold 2000 entries.
+		const cap = getCurrentConfig().maxCacheSize;
+		for (let i = 0; i < cap; i++) {
+			getColor(`Note ${i}`, plugin.settings, true);
+		}
+		const memo = plugin.getTargetColorMap();
+		expect(memo.size).toBe(cap);
+		expect(plugin.getTargetColorMap()).toBe(memo); // O(1) hit at constant revision
+		expect(plugin.getColorRevision()).toBe(0);
+
+		// At-cap swap: one more pin evicts the LRU tail ("note 0") without
+		// changing either cache's size — and without a bump, since no pinning
+		// pass ran. The live-size compare passes, so the memo still serves the
+		// pre-swap instance: this is the documented undetected case
+		// (same-size mutation, no revision change; self-heals at the next bump).
+		getColor("Extra Note", plugin.settings, true);
+		expect(textColorMap.size).toBe(cap); // eviction swap keeps the size at cap
+		expect(plugin.getColorRevision()).toBe(0);
+		const afterSwap = plugin.getTargetColorMap();
+		expect(afterSwap).toBe(memo);
+		expect(afterSwap.has("note 0")).toBe(true); // evicted text still served
+		expect(afterSwap.has("extra note")).toBe(false);
+
+		// The guard does catch any size mismatch at constant revision — e.g. a
+		// bare cache clear that skipped its bump (the backstop for missed
+		// bumps, which the recorded at-build size missed entirely):
+		textColorMap.clear();
+		linkPaletteIndexMap.clear();
+		expect(plugin.getTargetColorMap()).not.toBe(memo);
+		expect(plugin.getTargetColorMap()).not.toBe(afterSwap);
+		expect(plugin.getTargetColorMap().size).toBe(0);
+	});
+
+	it("precompute run with all cache hits does not bump the revision; a run pinning a new color bumps exactly once", async () => {
+		const { plugin, app } = await makeLoadedPlugin();
+
+		// Pre-pin from the rendering path so the first precompute run finds
+		// every link already cached.
+		getColor("Alice Note", plugin.settings, true);
+		getColor("Bob Note", plugin.settings, true);
+		const stale = plugin.getTargetColorMap();
+		const before = plugin.getColorRevision();
+		expect(before).toBe(0);
+
+		// The mock serves file content keyed by path and counts reads, so the
+		// all-hits run can be proven to execute (it pins nothing, so it has no
+		// revision signal to wait on).
+		let reads = 0;
+		const contentByPath: Record<string, string> = {
+			"Folder/A.md": "Intro [[Alice Note]] and [[Bob Note]]",
+			"Folder/B.md": "Intro [[Alice Note]] and [[Bob Note]] and [[Charlie Note]]",
+		};
+		(app.vault as unknown as {
+			cachedRead: (file: { path: string }) => Promise<string>;
+		}).cachedRead = (file) => {
+			reads++;
+			return Promise.resolve(contentByPath[file.path] ?? "");
+		};
+
+		const leafWith = (path: string) => ({
+			view: { file: { path, parent: { path: "Folder" } } },
+		});
+
+		// Run 1 (Folder/A.md): every getColor call is a cache hit → no
+		// membership delta → no bump for the whole run.
+		app.workspace.trigger("active-leaf-change", leafWith("Folder/A.md"));
+		await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
+		expect(plugin.getColorRevision()).toBe(before);
+		expect(plugin.getTargetColorMap()).toBe(stale); // memo survives: no rebuild
+
+		// Run 2 (Folder/B.md): same links plus one NEW text → exactly one bump.
+		app.workspace.trigger("active-leaf-change", leafWith("Folder/B.md"));
+		await vi.waitFor(() => expect(plugin.getColorRevision()).toBe(before + 1));
+		expect(plugin.getColorRevision()).toBe(before + 1);
+		const newer = plugin.getTargetColorMap();
+		expect(newer).not.toBe(stale);
+		expect(newer.get("charlie note")).toBe(plugin.getColorForLinkText("Charlie Note"));
 	});
 });
 
