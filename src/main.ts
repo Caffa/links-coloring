@@ -53,8 +53,16 @@ import { LimitedSet, debounce, perfTracker } from "./performance-config";
  * Apply link colors to all internal links in a DOM element (reading view, Dataview tables, etc.).
  * Targets both <a class="internal-link"> elements and <span class="cm-hmd-internal-link"> in rendered content.
  * Works on both desktop and mobile Obsidian.
+ *
+ * Passes whose getColor calls pin new colors into the color caches bump the
+ * peer-facing revision once (batched per element, and only when cache
+ * membership actually changed — this runs per rendered section/observer pass).
  */
-function colorLinksInElement(el: HTMLElement, settings: LinkColorSettings): void {
+function colorLinksInElement(
+	el: HTMLElement,
+	settings: LinkColorSettings,
+	plugin: LinkColorPlugin,
+): void {
 	const isDarkMode = document.body.classList.contains("theme-dark");
 	const isMobile = document.body.classList.contains("is-mobile");
 
@@ -70,6 +78,11 @@ function colorLinksInElement(el: HTMLElement, settings: LinkColorSettings): void
 	);
 
 
+
+	// Snapshot for the conditional revision bump below: pins change the
+	// membership of these caches (LRU size is O(1)).
+	const textCacheSize = textColorMap.size;
+	const indexCacheSize = linkPaletteIndexMap.size;
 
 	for (const link of internalLinks) {
 		// Get the link target: prefer data-href (Obsidian's internal link target),
@@ -96,6 +109,15 @@ function colorLinksInElement(el: HTMLElement, settings: LinkColorSettings): void
 		link.style.setProperty("--link-color", color, "important");
 		link.style.setProperty("--link-external-color", color, "important");
 	}
+
+	// Peer-facing signal: this pass pinned colors (new cache entries) —
+	// at most one bump per element coloring pass.
+	if (
+		textColorMap.size !== textCacheSize ||
+		linkPaletteIndexMap.size !== indexCacheSize
+	) {
+		plugin.bumpColorRevision();
+	}
 }
 
 /**
@@ -111,7 +133,7 @@ function observeLinksInContainer(
 	// between observer creation and the first mutation.
 	const plugin = _plugin;
 	// Initial coloring pass
-	colorLinksInElement(container, plugin.settings);
+	colorLinksInElement(container, plugin.settings, plugin);
 
 	const observer = new MutationObserver((mutations) => {
 		// Performance: Filter mutations more aggressively
@@ -151,7 +173,7 @@ function observeLinksInContainer(
 		}
 		
 		if (shouldRecolor) {
-			colorLinksInElement(container, plugin.settings);
+			colorLinksInElement(container, plugin.settings, plugin);
 		}
 	});
 
@@ -411,6 +433,10 @@ async function precomputeFileLinkColors(
 		lastPrecomputeTime.set(filePath, now);
 
 		perfTracker.end("precompute", startTime);
+		// Peer-facing signal: this run may have pinned new colors into the
+		// color caches; batch one revision bump for the whole run (not per
+		// link). Rate-limited by the cooldown/session guards above.
+		plugin.bumpColorRevision();
 	} catch (error) {
 		console.warn("Failed to precompute link colors:", filePath, error);
 	}
@@ -463,6 +489,9 @@ async function precomputeFileLinkColorsByFrequency(
 		lastPrecomputeTime.set(filePath, now);
 
 		perfTracker.end("precomputeFrequency", startTime);
+		// Peer-facing signal: one revision bump for the whole run (see
+		// precomputeFileLinkColors).
+		plugin.bumpColorRevision();
 	} catch (error) {
 		console.warn("Failed to precompute link colors by frequency:", error);
 	}
@@ -478,11 +507,21 @@ export default class LinkColorPlugin extends Plugin {
 	editorExtension: Extension;
 	// Public API object; assigned once settings are loaded.
 	api?: LinkColorerApi;
-	// Monotonic counter bumped whenever rendered colors change identity (theme
-	// change via the css-change handler, and every reroll path through
-	// resetColorState). Peer plugins read getColorRevision() to detect that a
-	// previously fetched color map may be stale.
+	// Monotonic counter bumped whenever what getTargetColorMap() returns may
+	// change: theme change via the css-change handler, every reroll path
+	// through resetColorState, and every color-pinning pass (precompute runs,
+	// reading-view/Dataview coloring, completed-link recording during typing).
+	// Peer plugins read getColorRevision() to detect that a previously fetched
+	// color map may be stale.
 	private colorRevision = 0;
+	// Memoized result of buildTargetColorMap() plus the revision and size it
+	// was built at. Building is O(color-cache size), so peers that poll
+	// getTargetColorMap() per keystroke must get an O(1) hit at a constant
+	// revision; the size guard rebuilds instead of re-handing out a map a
+	// consumer mutated by adding/removing entries.
+	private targetColorMapMemo: Map<string, string> | null = null;
+	private targetColorMapMemoRevision = -1;
+	private targetColorMapMemoSize = 0;
 	// MutationObservers for reading view / Dataview link coloring (one per preview pane)
 	private readingViewObservers: MutationObserver[] = [];
 	// Whether the plugin is running on Obsidian Mobile
@@ -547,23 +586,52 @@ export default class LinkColorPlugin extends Plugin {
 	 * already colored. Bounded by the in-memory color cache; never scans the
 	 * vault. Uncolored texts are absent — peers should fall back to
 	 * getColorForLinkText for those.
+	 *
+	 * Memoized behind getColorRevision(): repeated calls at a constant
+	 * revision return the SAME map instance (O(1) hit, no rebuild from the
+	 * color cache), and every revision bump (theme change, reroll, or a
+	 * color-pinning pass — see bumpColorRevision) rebuilds it on the next
+	 * call. Treat the returned map as read-only: the same instance is shared
+	 * with all consumers between revisions, and adding/removing entries causes
+	 * the next call to return a fresh rebuild instead.
 	 */
 	getTargetColorMap(): Map<string, string> {
-		return buildTargetColorMap();
+		const revision = this.colorRevision;
+		const memo = this.targetColorMapMemo;
+		if (
+			memo !== null &&
+			this.targetColorMapMemoRevision === revision &&
+			memo.size === this.targetColorMapMemoSize
+		) {
+			return memo;
+		}
+		const rebuilt = buildTargetColorMap();
+		this.targetColorMapMemo = rebuilt;
+		this.targetColorMapMemoRevision = revision;
+		this.targetColorMapMemoSize = rebuilt.size;
+		return rebuilt;
 	}
 
 	/**
 	 * Monotonic color revision, starting at 0. Bumped on theme change
-	 * (css-change handler) and by resetColorState(), which every reroll path
+	 * (css-change handler), by resetColorState(), which every reroll path
 	 * (the "Reroll Colors" command, folder-based reroll, auto-reroll) flows
-	 * through. Peers rebuild caches when the number changes.
+	 * through, and once per color-pinning pass: precompute runs, reading
+	 * view/Dataview link coloring, and completed-link recording during typing
+	 * (each batched to at most one bump per top-level operation). Peers
+	 * rebuild caches when the number changes.
 	 */
 	getColorRevision(): number {
 		return this.colorRevision;
 	}
 
-	/** Increment the color revision (see getColorRevision). */
-	private bumpColorRevision(): void {
+	/**
+	 * Increment the color revision (see getColorRevision). Called by the
+	 * mutation sites listed there, including the module-level pinning paths
+	 * in this file; bump at most once per top-level operation (one bump for a
+	 * whole precompute run, not per link).
+	 */
+	bumpColorRevision(): void {
 		this.colorRevision++;
 	}
 
@@ -651,7 +719,7 @@ export default class LinkColorPlugin extends Plugin {
 		// --- Reading view link coloring (covers Dataview tables too) ---
 		// Use MarkdownPostProcessor for initial rendering of each section
 		this.registerMarkdownPostProcessor((el) => {
-			colorLinksInElement(el, this.settings);
+			colorLinksInElement(el, this.settings, this);
 		});
 
 		// Also observe the active preview panes for dynamic updates (Dataview, etc.)
@@ -963,13 +1031,13 @@ export default class LinkColorPlugin extends Plugin {
 					".markdown-preview-view",
 				);
 				if (previewEl) {
-					colorLinksInElement(previewEl as HTMLElement, this.settings);
+					colorLinksInElement(previewEl as HTMLElement, this.settings, this);
 				}
 				const sourceEl = leaf.view.containerEl.querySelector(
 					".markdown-source-view",
 				);
 				if (sourceEl) {
-					colorLinksInElement(sourceEl as HTMLElement, this.settings);
+					colorLinksInElement(sourceEl as HTMLElement, this.settings, this);
 				}
 
 				// Mobile-specific: also recolor the reading view container
@@ -978,7 +1046,7 @@ export default class LinkColorPlugin extends Plugin {
 						".markdown-reading-view",
 					);
 					if (readingEl) {
-						colorLinksInElement(readingEl as HTMLElement, this.settings);
+						colorLinksInElement(readingEl as HTMLElement, this.settings, this);
 					}
 				}
 			}
@@ -1266,6 +1334,12 @@ function createLinkColorExtension(plugin: LinkColorPlugin, isMobile: boolean) {
 				const builder = new RangeSetBuilder<Decoration>();
 				const isDarkMode = document.body.classList.contains("theme-dark");
 
+				// Snapshot for the conditional revision bump below: only the
+				// completed-link recordStats path (shouldCache=false,
+				// recordStats=true) can pin new colors into the caches here.
+				const textCacheSize = textColorMap.size;
+				const indexCacheSize = linkPaletteIndexMap.size;
+
 				let inLink = false;
 				let isEmbed = false;
 				let hasPipe = false;
@@ -1395,6 +1469,15 @@ function createLinkColorExtension(plugin: LinkColorPlugin, isMobile: boolean) {
 				// Debug: Log link count on mobile
 				if (isMobile && linkCount > 0) {
 					console.log(`[Link Colorer] Built ${linkCount} link decorations`);
+				}
+
+				// Peer-facing signal: a completed link was recorded into the
+				// color caches during this build (at most one bump per build).
+				if (
+					textColorMap.size !== textCacheSize ||
+					linkPaletteIndexMap.size !== indexCacheSize
+				) {
+					plugin.bumpColorRevision();
 				}
 
 				return builder.finish();
