@@ -424,6 +424,10 @@ async function precomputeFileLinkColors(
 		const isDarkMode = document.body.classList.contains("theme-dark");
 
 		// Pre-compute colors for all links (populates textColorMap cache)
+		// Peer-facing signal gate: snapshot before the run; the loop is fully
+		// synchronous, so the delta below measures exactly what THIS run pinned.
+		const textCacheSize = textColorMap.size;
+		const indexCacheSize = linkPaletteIndexMap.size;
 		for (const link of links) {
 			getColor(link, plugin.settings, isDarkMode);
 		}
@@ -435,8 +439,15 @@ async function precomputeFileLinkColors(
 		perfTracker.end("precompute", startTime);
 		// Peer-facing signal: this run may have pinned new colors into the
 		// color caches; batch one revision bump for the whole run (not per
-		// link). Rate-limited by the cooldown/session guards above.
-		plugin.bumpColorRevision();
+		// link). Rate-limited by the cooldown/session guards above, and
+		// skipped entirely for all-cache-hit runs (an empty bump would cost
+		// peers a needless map rebuild — see getColorRevision).
+		if (
+			textColorMap.size !== textCacheSize ||
+			linkPaletteIndexMap.size !== indexCacheSize
+		) {
+			plugin.bumpColorRevision();
+		}
 	} catch (error) {
 		console.warn("Failed to precompute link colors:", filePath, error);
 	}
@@ -480,6 +491,10 @@ async function precomputeFileLinkColorsByFrequency(
 
 		// Process links in order of frequency (most frequent first)
 		// This gives the most-occurring links the freshest palette colors
+		// Peer-facing signal gate: snapshot before the run (see
+		// precomputeFileLinkColors); the loop is fully synchronous.
+		const textCacheSize = textColorMap.size;
+		const indexCacheSize = linkPaletteIndexMap.size;
 		for (const [link] of linksWithCounts) {
 			getColor(link, plugin.settings, isDarkMode);
 		}
@@ -490,8 +505,13 @@ async function precomputeFileLinkColorsByFrequency(
 
 		perfTracker.end("precomputeFrequency", startTime);
 		// Peer-facing signal: one revision bump for the whole run (see
-		// precomputeFileLinkColors).
-		plugin.bumpColorRevision();
+		// precomputeFileLinkColors) — only when the run pinned new colors.
+		if (
+			textColorMap.size !== textCacheSize ||
+			linkPaletteIndexMap.size !== indexCacheSize
+		) {
+			plugin.bumpColorRevision();
+		}
 	} catch (error) {
 		console.warn("Failed to precompute link colors by frequency:", error);
 	}
@@ -509,19 +529,22 @@ export default class LinkColorPlugin extends Plugin {
 	api?: LinkColorerApi;
 	// Monotonic counter bumped whenever what getTargetColorMap() returns may
 	// change: theme change via the css-change handler, every reroll path
-	// through resetColorState, and every color-pinning pass (precompute runs,
-	// reading-view/Dataview coloring, completed-link recording during typing).
-	// Peer plugins read getColorRevision() to detect that a previously fetched
-	// color map may be stale.
+	// through resetColorState, the hash-mode-change cache wipe in the editor
+	// view update, and each color-pinning pass (precompute runs — conditionally,
+	// only when the run pinned new colors; reading-view/Dataview
+	// colorLinksInElement and completed-link recording during typing —
+	// conditionally on cache-membership deltas). Peer plugins read
+	// getColorRevision() to detect that a previously fetched color map may be
+	// stale.
 	private colorRevision = 0;
-	// Memoized result of buildTargetColorMap() plus the revision and size it
-	// was built at. Building is O(color-cache size), so peers that poll
+	// Memoized result of buildTargetColorMap() plus the revision it was built
+	// at. Building is O(color-cache size), so peers that poll
 	// getTargetColorMap() per keystroke must get an O(1) hit at a constant
-	// revision; the size guard rebuilds instead of re-handing out a map a
-	// consumer mutated by adding/removing entries.
+	// revision; the size guard compares the memo against the LIVE cache size
+	// (not a size recorded at build) and rebuilds instead of re-handing out a
+	// map a consumer mutated or that no longer matches the caches.
 	private targetColorMapMemo: Map<string, string> | null = null;
 	private targetColorMapMemoRevision = -1;
-	private targetColorMapMemoSize = 0;
 	// MutationObservers for reading view / Dataview link coloring (one per preview pane)
 	private readingViewObservers: MutationObserver[] = [];
 	// Whether the plugin is running on Obsidian Mobile
@@ -591,9 +614,16 @@ export default class LinkColorPlugin extends Plugin {
 	 * revision return the SAME map instance (O(1) hit, no rebuild from the
 	 * color cache), and every revision bump (theme change, reroll, or a
 	 * color-pinning pass — see bumpColorRevision) rebuilds it on the next
-	 * call. Treat the returned map as read-only: the same instance is shared
-	 * with all consumers between revisions, and adding/removing entries causes
-	 * the next call to return a fresh rebuild instead.
+	 * call. The hit path also compares the memo's size against the LIVE
+	 * color-cache size: clears or growth that skipped a bump are caught by
+	 * the size compare as a backstop. Treat the returned map as read-only:
+	 * the same instance is shared with all consumers between revisions, and
+	 * adding/removing entries causes the next call to return a fresh rebuild
+	 * instead. Known limits of the size guard (both only cost a stale-at-const
+	 * read or an extra rebuild — never a wrong color): a same-size value
+	 * overwrite is not detected, and a cache holding generation duplicates or
+	 * incomplete entries (built map smaller than the cache) misses on every
+	 * call, i.e. rebuilds each time until the caches clear/evict.
 	 */
 	getTargetColorMap(): Map<string, string> {
 		const revision = this.colorRevision;
@@ -601,14 +631,13 @@ export default class LinkColorPlugin extends Plugin {
 		if (
 			memo !== null &&
 			this.targetColorMapMemoRevision === revision &&
-			memo.size === this.targetColorMapMemoSize
+			memo.size === textColorMap.size
 		) {
 			return memo;
 		}
 		const rebuilt = buildTargetColorMap();
 		this.targetColorMapMemo = rebuilt;
 		this.targetColorMapMemoRevision = revision;
-		this.targetColorMapMemoSize = rebuilt.size;
 		return rebuilt;
 	}
 
@@ -616,9 +645,12 @@ export default class LinkColorPlugin extends Plugin {
 	 * Monotonic color revision, starting at 0. Bumped on theme change
 	 * (css-change handler), by resetColorState(), which every reroll path
 	 * (the "Reroll Colors" command, folder-based reroll, auto-reroll) flows
-	 * through, and once per color-pinning pass: precompute runs, reading
-	 * view/Dataview link coloring, and completed-link recording during typing
-	 * (each batched to at most one bump per top-level operation). Peers
+	 * through, and by color-pinning passes, each batched to at most one bump
+	 * per top-level operation: precompute runs (only when the run pinned new
+	 * colors — an all-cache-hit run would otherwise force peers to rebuild
+	 * their map for nothing), reading view/Dataview link coloring, and
+	 * completed-link recording during typing (each conditional on actual
+	 * cache-membership change, i.e. LRU size deltas). Peers
 	 * rebuild caches when the number changes.
 	 */
 	getColorRevision(): number {
@@ -1220,9 +1252,16 @@ export default class LinkColorPlugin extends Plugin {
 	}
 }
 
-function createLinkColorExtension(plugin: LinkColorPlugin, isMobile: boolean) {
-	return ViewPlugin.fromClass(
-		class {
+/**
+ * The CM6 ViewPlugin state class for link coloring, factored out of
+ * createLinkColorExtension (body unchanged) so tests can drive update() with
+ * a fake view and no DOM.
+ */
+export function createLinkColorViewClass(
+	plugin: LinkColorPlugin,
+	isMobile: boolean,
+) {
+	return class {
 			decorations: DecorationSet;
 			private parseRetryTimer: number | null = null;
 			private parseRetries = 0;
@@ -1249,6 +1288,10 @@ function createLinkColorExtension(plugin: LinkColorPlugin, isMobile: boolean) {
 					textColorMap.clear();
 					linkPaletteIndexMap.clear();
 					colorUsageMap.clear();
+					// Peer-facing signal: the caches were wiped on this update, so
+					// previously fetched color maps (and the memo behind
+					// getTargetColorMap) must be rebuilt.
+					plugin.bumpColorRevision();
 				}
 				
 				// Rebuild decorations on any change that could affect rendering.
@@ -1482,11 +1525,13 @@ function createLinkColorExtension(plugin: LinkColorPlugin, isMobile: boolean) {
 
 				return builder.finish();
 			}
-		},
-		{
-			decorations: (v) => v.decorations,
-		},
-	);
+		};
+}
+
+function createLinkColorExtension(plugin: LinkColorPlugin, isMobile: boolean) {
+	return ViewPlugin.fromClass(createLinkColorViewClass(plugin, isMobile), {
+		decorations: (v) => v.decorations,
+	});
 }
 
 
