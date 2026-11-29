@@ -24,6 +24,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import LinkColorPlugin from "../src/main";
 import { buildCacheKey } from "../src/color-utils";
+import { buildTargetColorMap } from "../src/public-api";
 import {
 	colorUsageMap,
 	getColor,
@@ -126,6 +127,8 @@ const PROBE_TEXTS = makeTitles(100, "Ridge");
 
 const WARMUP_CALLS = 2000;
 const MEASURED_CALLS = 10_000;
+// Direct buildTargetColorMap() samples for the rebuild-cost reference.
+const REBUILD_SAMPLES = 50;
 
 interface TimingStats {
 	p50Us: number;
@@ -297,6 +300,64 @@ describe("public API cost benchmark", () => {
 		console.log(`[bench] prediction vs later rendered color diverged for ${divergent}/${PROBE_TEXTS.length} probe texts`);
 		// No zero-write assert here: the probe deliberately pins colors via the
 		// writing rendering path; the contract was asserted right above.
+	});
+
+	it("target color map: memoized repeated calls vs rebuild at a 2000-entry cache", async () => {
+		const plugin = await makeLoadedPlugin();
+		const settings = plugin.settings;
+
+		// Fill the color caches to the small-tier LRU cap with complete
+		// entries (getColor with its default shouldCache=true pins both maps).
+		const texts = makeTitles(2000, "Memo");
+		for (const text of texts) getColor(text, settings, true);
+		expect(textColorMap.size).toBe(2000);
+		expect(linkPaletteIndexMap.size).toBe(2000);
+
+		// First call after build: the rebuilt-once cost (memo starts empty).
+		let t0 = performance.now();
+		const memo = plugin.getTargetColorMap();
+		const firstBuildMs = performance.now() - t0;
+		expect(memo.size).toBe(2000);
+
+		// Rebuild-equivalent cost: direct buildTargetColorMap() runs the full
+		// O(cache) build the memo replaces — what the pre-memo per-call
+		// behavior cost at this cache size.
+		const rebuildSamplesMs: number[] = [];
+		for (let i = 0; i < REBUILD_SAMPLES; i++) {
+			t0 = performance.now();
+			buildTargetColorMap();
+			rebuildSamplesMs.push(performance.now() - t0);
+		}
+		const rebuildSorted = [...rebuildSamplesMs].sort((a, b) => a - b);
+		const rebuildMedianMs = percentile(rebuildSorted, 50);
+
+		// Memo-hit cost: repeated getTargetColorMap calls at constant revision.
+		for (let i = 0; i < WARMUP_CALLS; i++) plugin.getTargetColorMap();
+		const sampled = new Float64Array(MEASURED_CALLS);
+		for (let i = 0; i < MEASURED_CALLS; i++) {
+			t0 = performance.now();
+			plugin.getTargetColorMap();
+			sampled[i] = (performance.now() - t0) * 1000;
+		}
+		t0 = performance.now();
+		for (let i = 0; i < MEASURED_CALLS; i++) plugin.getTargetColorMap();
+		const uninstrumentedMeanUs = ((performance.now() - t0) * 1000) / MEASURED_CALLS;
+
+		const sorted = Array.from(sampled).sort((a, b) => a - b);
+		const p50Us = percentile(sorted, 50);
+		const p95Us = percentile(sorted, 95);
+		console.log(
+			`[bench] target color map @2000-entry cache: rebuilt-once=${firstBuildMs.toFixed(2)}ms ` +
+			`(direct rebuild median ${rebuildMedianMs.toFixed(2)}ms over ${REBUILD_SAMPLES} samples); ` +
+			`memo hit p50=${p50Us.toFixed(3)}µs p95=${p95Us.toFixed(3)}µs ` +
+			`uninstrumentedMean=${uninstrumentedMeanUs.toFixed(3)}µs (n=${MEASURED_CALLS})`,
+		);
+
+		// Memoization sanity: constant revision returns the same instance, and
+		// the hit cost stays far below the O(cache) rebuild it replaces.
+		expect(plugin.getTargetColorMap()).toBe(memo);
+		expect(p50Us).toBeGreaterThan(0);
+		expect(p50Us).toBeLessThan(5);
 	});
 
 	it.skipIf(!hasGc)("memory: heap cost per entry of the color caches", async () => {

@@ -15,6 +15,7 @@ Method: vitest bench (excluded from `npm test`) driving the real `LinkColorPlugi
 - **Memory:** a pinned full LRU entry (incl. the cache-key string the plugin retains) costs **≈ 450 B/entry** in `textColorMap` and **≈ 445 B/entry** in `linkPaletteIndexMap`; the pure Map slot floor is **64 B/entry** (preexisting keys). A peer-side 2,000-entry text→color Map costs **≈ 98 B/entry** with fresh keys, **64 B/entry** when the text strings already exist as candidates.
 - Zero-write contract verified: after 12,000 cold-path calls, `textColorMap`, `linkPaletteIndexMap`, and `colorUsageMap` all still hold 0 entries.
 - One contract-relevant observation below: **the uncached prediction color diverged from the later rendered color for 100/100 probe texts.**
+- **Same-day follow-up (§9): `getTargetColorMap()` is now memoized behind `getColorRevision()` — hit p50 ≈ 42 ns vs ≈ 0.39 ms rebuild at a 2,000-entry cache (~10,000×), so the peer's once-per-keystroke-pass polling is effectively free.**
 
 ---
 
@@ -100,3 +101,27 @@ npm test
 Files: `test/api-perf.bench.test.ts` (new), `vitest.bench.config.ts` (new), `vitest.config.ts` (exclude `test/**/*.bench.test.ts`). No `src/` changes. (`npx eslint test/` reports the same pre-existing "not found by the project service" parsing error on the new file that it already reports on `test/plugin-api.test.ts` — tsconfig covers `src/**` only; not introduced by this change.)
 
 Gaps: measured on Node/V8, not inside Obsidian's Electron runtime (same runtime class as the plugin's own test env; absolute numbers could shift a bit, the warm/cold ratio and contract behavior should not). The divergence observation is for the default dark/vibrant settings; other palettes/modes were not probed. The memory upper-bound figures include key-construction transients, which is the honest production behavior but makes them a ceiling, not a retained-only measurement.
+
+## 9. Same-day follow-up: `getTargetColorMap()` memoization (2026-11-29)
+
+Problem: the peer (various-complements) calls `plugin.getTargetColorMap()` once per keystroke pass and now caches the returned map itself, re-fetching when `getColorRevision()` changes. The pre-memo implementation rebuilt a fresh Map from the color caches on **every** call — O(cache size) even when nothing changed. At the small-tier cap (2,000-entry LRU) that is ~0.4 ms per keystroke pass of redundant rebuild work.
+
+Change (commit `71c58ae`, FEAT): the plugin-level `getTargetColorMap()` memoizes the built Map behind the revision counter:
+
+- Hit path: constant revision + untampered size → returns the **same cached Map instance**, O(1) (two integer compares; no rebuild).
+- Miss path: any revision bump rebuilds once, stores, and hands out the new instance.
+- Caller-mutation guard: the size stored at build time is re-checked; a consumer that added/removed entries on the shared (read-only-by-contract) instance gets a fresh rebuild instead of the tampered map. Value-overwrite-only tampering without a size change is not detected — out of contract.
+- Revision completeness: every site that can change the map now bumps at most once per top-level operation (not per link): both precompute runs (unconditional, rate-limited by cooldown/session guards), reading-view/Dataview `colorLinksInElement` and the typing-path `buildDecorations` completed-link recording (both conditional on actual cache-membership change, i.e. LRU size deltas — these run per rendered section/decoration build). Existing pins unchanged and passing: css-change and reroll/reset are exactly +1 in the contract tests.
+
+Bench (new scenario in `test/api-perf.bench.test.ts`, same machine/method as §2, 2,000-entry cache filled via the pin path, n = 10,000 memo calls):
+
+| Path | Cost |
+|---|---|
+| Memo hit (constant revision), p50 / p95 | **0.042 µs / 0.084 µs** |
+| Memo hit, uninstrumented mean | **0.017 µs** |
+| Rebuild-once (first call after build, cold JIT) | 1.16 ms |
+| Direct `buildTargetColorMap()` rebuild median (50 samples) | **0.39 ms** |
+
+Per keystroke pass the peer now pays ~0.02–0.08 µs to re-fetch the memoized map vs ~0.39 ms under the old per-call rebuild — ~5,000–20,000× cheaper, i.e. noise even at judge-stage polling rates. Revision bumps between polls coalesce at the peer: it rebuilds its own cache at most once per observed revision change.
+
+Honest caveats: the "rebuilt-once" figure includes cold-JIT work (steady-state rebuild cost is the 0.39 ms direct-build median). Conditional bumps detect membership changes via LRU size deltas; an eviction swap at exactly full capacity leaves total size unchanged and is not bumped — self-heals at the next bump (e.g. the next precompute) and only delays peer visibility of that swap. In production a css-change now yields 1 direct bump + precompute/recolor bumps (the contract tests pin exactly +1 in their mock environment where no file is active and no panes render); the semantic guarantee is "≥1 bump per mutating operation", which is what peers need to converge on the post-change map.
