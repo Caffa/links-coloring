@@ -24,14 +24,24 @@ discord_channel: https://discord.com/channels/1486966847810043924/14974482787391
 - Working Obsidian plugin: hashes each internal link's text to a stable color from a chosen palette (Vibrant, Pastel, Dracula, Nord, Gruvbox, and more), adjusts for light/dark mode, and exposes a public API other plugins can call.
 - The color pipeline is memoized (`getTargetColorMap` is memoized behind the color revision, keeps the newest color per cleaned text) and its contracts and call cost are pinned by tests and benchmarks.
 - A Dec 5 research memo set a perceptual bar for palette design: adjacent link text should be at least ΔE00 10 apart. Two palettes fall short today — nord's worst pair measures 6.9 and perceptual_no_neon 9.3.
-- Ranked proposals from the memo (two-tier stable base + per-page repair pass, palette expansion via lightness planes, Palettailor-style proximity weighting) are not implemented yet; no source code carries them.
+- The memo's top-ranked proposal is now prototyped: per-page collision repair shifts later links to ladder variants when their hash colors sit under a ΔE00 floor (default 12, toggle in settings) — reading view and Live Preview, display-only variants, base colors still canonical. Palette expansion and Palettailor-style proximity weighting are not implemented.
 
 ## Log
+
+### 2026-12-05 — Prototype: per-page collision repair shipped
+
+Implemented the memo's Rank 1: on every page render, unique targets are walked in document order and any later link whose color would sit under the ΔE00 floor vs an already-assigned color is shifted to the nearest precomputed variant of its base (maximin fallback once a ladder exhausts). New `src/color-distance.ts` (hand-rolled sRGB→CIELAB + CIEDE2000, validated against Sharma test vectors; the brief's pair-4 quote had a typo — published b1 is -84.2814, verified against culori) and `src/page-repair.ts` (variant ladders cached per base hex; pure, deterministic repair). Settings add a repair toggle and a ΔE00 floor slider (default 12, clamp 6–20). Both renderers wired: reading view colors from one repair map; Live Preview records canonical base colors only (variants are display-only, typing never pins cache entries). `resetColorState`, theme changes, hash-mode changes, and unload clear the repair caches. 105/105 tests pass (22 new), build clean, api-perf bench unchanged (warm p50 0.625µs), sendToNovelVault deployed. Commits a9e4432, 16cae53, 00ec637, 0b383c0.
+
+Next: runtime-test the two renderers against a real vault page (wiring is typechecked and traced but has no DOM/CM6-level test), consider patching nord and perceptual_no_neon to clear the ΔE00 10 floor.
 
 ### 2026-12-05 — Research memo on perceptual link-color thresholds
 
 Analyzed the plugin's color-computation performance and collision-avoidance behavior, then committed a research memo (`research/perceptual-link-color-distinctness-2026-12-05.md`, commit 6dabf97). It covers CIEDE2000 thresholds (ΔE00 ≥ 10 floor for adjacent link text), an OKLab search metric, birthday-collision math for hash→palette assignment, and three ranked algorithm proposals. It also flags two palette defects: nord's worst pair is ΔE00 6.9 and perceptual_no_neon is 9.3, both under the floor. No source code changed.
 
 Next: prototype the top-ranked proposal (two-tier stable base + per-page repair pass) and patch nord and perceptual_no_neon to clear the ΔE00 10 floor.
+
+https://discord.com/channels/1486966847810043924/1578663097672007831
+
+<!-- Newer log entry above. -->
 
 https://discord.com/channels/1486966847810043924/1578663097672007831
