@@ -46,6 +46,7 @@ import {
 	type VaultSizeInfo,
 } from "./performance-config";
 import { LimitedSet, debounce, perfTracker } from "./performance-config";
+import { repairPageColors, resetPageRepairState } from "./page-repair";
 
 // --- Reading view DOM coloring ---
 
@@ -84,6 +85,11 @@ function colorLinksInElement(
 	const textCacheSize = textColorMap.size;
 	const indexCacheSize = linkPaletteIndexMap.size;
 
+	// Collect the page's visible links and their unique targets in document
+	// order — the repair pass needs the page context, not per-link colors.
+	const collected: Array<{ el: HTMLAnchorElement; target: string }> = [];
+	const targets: string[] = [];
+	const seenTargets = new Set<string>();
 	for (const link of internalLinks) {
 		// Get the link target: prefer data-href (Obsidian's internal link target),
 		// then href attribute, then fall back to text content
@@ -96,9 +102,28 @@ function colorLinksInElement(
 
 		// Decode the target (may be URL-encoded)
 		const decodedTarget = decodeURIComponent(target);
+		collected.push({ el: link, target: decodedTarget });
+		if (!seenTargets.has(decodedTarget)) {
+			seenTargets.add(decodedTarget);
+			targets.push(decodedTarget);
+		}
+	}
 
-		// Get the color for this link
-		const color = getColor(decodedTarget, settings, isDarkMode);
+	// One repair pass per page: earlier targets keep their base color, later
+	// ones shift to a variant of their base when they sit within ΔE00 of an
+	// already-assigned color.
+	const finalColors = repairPageColors(
+		targets,
+		(t) => getColor(t, settings, isDarkMode),
+		{
+			enabled: settings.pageCollisionRepair,
+			threshold: settings.repairDeltaEThreshold,
+		},
+	);
+
+	for (const { el: link, target } of collected) {
+		const color = finalColors.get(target);
+		if (!color) continue;
 
 		// Apply color using style.setProperty for maximum compatibility.
 		// On mobile WebKit, setAttribute("style", ...) can sometimes conflict
@@ -813,6 +838,7 @@ export default class LinkColorPlugin extends Plugin {
 				// Clear caches so colors are recalculated with the new theme
 				textColorMap.clear();
 				linkPaletteIndexMap.clear();
+				resetPageRepairState();
 				// Clear precomputed files so they'll be recomputed with new theme colors
 				precomputedFiles.clear();
 				// Precompute colors for the current active file with new theme
@@ -975,6 +1001,7 @@ export default class LinkColorPlugin extends Plugin {
 		textColorMap.clear();
 		colorUsageMap.clear();
 		linkPaletteIndexMap.clear();
+		resetPageRepairState();
 		precomputedFiles.clear();
 		openedFiles.clear();
 		lastPrecomputeTime.clear();
@@ -1114,6 +1141,7 @@ export default class LinkColorPlugin extends Plugin {
 		textColorMap.clear();
 		colorUsageMap.clear();
 		linkPaletteIndexMap.clear();
+		resetPageRepairState();
 		precomputedFiles.clear();
 		// Clear precompute cooldown tracking
 		lastPrecomputeTime.clear();
@@ -1288,6 +1316,7 @@ export function createLinkColorViewClass(
 					textColorMap.clear();
 					linkPaletteIndexMap.clear();
 					colorUsageMap.clear();
+					resetPageRepairState();
 					// Peer-facing signal: the caches were wiped on this update, so
 					// previously fetched color maps (and the memo behind
 					// getTargetColorMap) must be rebuilt.
@@ -1383,11 +1412,32 @@ export function createLinkColorViewClass(
 				const textCacheSize = textColorMap.size;
 				const indexCacheSize = linkPaletteIndexMap.size;
 
+				// One repair pass per build: collect what to decorate and which
+				// targets participate, all in document order, then color from a
+				// single repaired map instead of per-node getColor calls.
+				// Repaired variants are display-only — caches keep base colors
+				// via the recordStats calls below.
+				interface PendingDeco {
+					from: number;
+					to: number;
+					target: string;
+					isAlias: boolean;
+				}
+				const pendingDecos: PendingDeco[] = [];
+				const recordTargets: string[] = [];
+				const repairTargets: string[] = [];
+				const seenRepairTargets = new Set<string>();
+				const trackRepairTarget = (target: string) => {
+					if (!seenRepairTargets.has(target)) {
+						seenRepairTargets.add(target);
+						repairTargets.push(target);
+					}
+				};
+
 				let inLink = false;
 				let isEmbed = false;
 				let hasPipe = false;
 				let targetTextBuffer = "";
-				let targetColor = "";
 				let linkCount = 0;
 
 				// Debug: Check visible ranges on mobile
@@ -1417,7 +1467,6 @@ export function createLinkColorViewClass(
 								inLink = true;
 								hasPipe = false;
 								targetTextBuffer = "";
-								targetColor = "";
 								return;
 							}
 
@@ -1425,15 +1474,9 @@ export function createLinkColorViewClass(
 							// token type is unexpected (e.g., inside an embed block).
 							if (type.includes("formatting-link-end") || text === "]]") {
 								if (inLink && !isEmbed && targetTextBuffer) {
-									// Record the completed link target for collision statistics without
-									// running load balancing (the per-node partial calls already did that).
-									getColor(
-										targetTextBuffer,
-										plugin.settings,
-										isDarkMode,
-										false, // shouldCache: false - do not touch load balancing
-										true, // recordStats: true - register final palette index
-									);
+									// Completed link: its canonical (base) color is recorded
+									// into the caches below, in document order.
+									recordTargets.push(targetTextBuffer);
 								}
 								inLink = false;
 								isEmbed = false;
@@ -1453,60 +1496,80 @@ export function createLinkColorViewClass(
 
 								if (text === "|" || type.includes("formatting-link-pipe")) {
 									hasPipe = true;
-									// Don't cache partial link colors - only compute for display
-									targetColor = getColor(
-										targetTextBuffer,
-										plugin.settings,
-										isDarkMode,
-										false, // shouldCache: false - don't cache partial aliases
-									);
+									// The alias part is colored by the link's full target.
+									trackRepairTarget(targetTextBuffer);
 									return;
 								}
 
 								if (!type.includes("formatting")) {
 									if (!hasPipe) {
 										targetTextBuffer += text;
-										// Don't cache partial link colors during typing - only compute for display
-										// This prevents "md", "md -", etc. from being cached while user types
-										const dynColor = getColor(
-											targetTextBuffer,
-											plugin.settings,
-											isDarkMode,
-											false, // shouldCache: false - don't cache incomplete links
-										);
+										// In-progress (partial) link: each text node is colored
+										// by the target accumulated so far and participates in
+										// the repair set as a normal target, but never pins
+										// cache entries (see the no-cache base lookups below).
+										pendingDecos.push({
+											from: node.from,
+											to: node.to,
+											target: targetTextBuffer,
+											isAlias: false,
+										});
+										trackRepairTarget(targetTextBuffer);
 										linkCount++;
-										builder.add(
-											node.from,
-											node.to,
-											Decoration.mark({
-												attributes: {
-													style: generateStyleString(dynColor, plugin.settings),
-												},
-												class: "consistent-link-target",
-											}),
-										);
 									} else {
-										if (targetColor) {
-											linkCount++;
-											builder.add(
-												node.from,
-												node.to,
-												Decoration.mark({
-													attributes: {
-														style: generateStyleString(
-															targetColor,
-															plugin.settings,
-														),
-													},
-													class: "consistent-link-alias",
-												}),
-											);
-										}
+										// Alias text: colored by the link's full target.
+										pendingDecos.push({
+											from: node.from,
+											to: node.to,
+											target: targetTextBuffer,
+											isAlias: true,
+										});
+										linkCount++;
 									}
 								}
 							}
 						},
 					});
+				}
+
+				// Canonical-color recording, unchanged: completed links write their
+				// BASE color into the caches (never the repaired display variants).
+				for (const target of recordTargets) {
+					getColor(
+						target,
+						plugin.settings,
+						isDarkMode,
+						false, // shouldCache: false - do not touch load balancing
+						true, // recordStats: true - register final palette index
+					);
+				}
+
+				// Per-page repair: earlier targets keep their base color; later
+				// ones shift to a variant of their base when they sit within ΔE00
+				// of an already-assigned color. Base lookups use the no-cache path
+				// so partial targets never pin cache entries.
+				const finalColors = repairPageColors(
+					repairTargets,
+					(target) => getColor(target, plugin.settings, isDarkMode, false),
+					{
+						enabled: plugin.settings.pageCollisionRepair,
+						threshold: plugin.settings.repairDeltaEThreshold,
+					},
+				);
+
+				for (const deco of pendingDecos) {
+					const color = finalColors.get(deco.target);
+					if (!color) continue;
+					builder.add(
+						deco.from,
+						deco.to,
+						Decoration.mark({
+							attributes: {
+								style: generateStyleString(color, plugin.settings),
+							},
+							class: deco.isAlias ? "consistent-link-alias" : "consistent-link-target",
+						}),
+					);
 				}
 
 				// Debug: Log link count on mobile
