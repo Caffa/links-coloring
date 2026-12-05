@@ -7,7 +7,9 @@ import { emitRecolorEvent } from "./public-api";
 import {
 	PALETTES,
 	type HashMode,
+	type IndicatorGlyphStyleId,
 } from "./settings-data";
+import { INDICATOR_GLYPH_PRESETS } from "./indicators";
 import { MAX_REPAIR_THRESHOLD, MIN_REPAIR_THRESHOLD } from "./page-repair";
 
 export {
@@ -240,7 +242,111 @@ export class LinkColorSettingTab extends PluginSettingTab {
 					}),
 			);
 
-		// --- GROUP 4: STATISTICS ---
+		// --- GROUP 4: INDICATORS ---
+		new Setting(containerEl).setName("Indicators").setHeading();
+
+		new Setting(containerEl)
+			.setName("Enable gender indicators")
+			.setDesc(
+				'Show a small glyph before links whose target note matches a configured filename prefix and has a gender field. Reads YAML frontmatter first, then the Dataview inline-field syntax in the note body (e.g. "gender:: Female"). Anything unmatched — missing gender, other values, unresolved links — stays unmarked.',
+			)
+			.addToggle((toggle) =>
+				toggle
+					.setValue(this.plugin.settings.indicatorsEnabled)
+					.onChange(async (value) => {
+						this.plugin.settings.indicatorsEnabled = value;
+						await this.plugin.saveSettings();
+						await this.plugin.forceViewUpdate();
+					}),
+			);
+
+		new Setting(containerEl)
+			.setName("Glyph style")
+			.setDesc(
+				"Preset glyph pairs. Choosing a preset fills the two glyph fields below; Custom keeps your own values.",
+			)
+			.addDropdown((dropdown) => {
+				const options: Array<[IndicatorGlyphStyleId, string]> = [
+					["glyphs", "❀ / ⚔"],
+					["cjk", "女 / 男"],
+					["custom", "Custom"],
+				];
+				options.forEach(([value, label]) => dropdown.addOption(value, label));
+				dropdown
+					.setValue(this.plugin.settings.indicatorGlyphStyle)
+					.onChange(async (value) => {
+						const style = value as IndicatorGlyphStyleId;
+						this.plugin.settings.indicatorGlyphStyle = style;
+						const preset =
+							style !== "custom" ? INDICATOR_GLYPH_PRESETS[style] : null;
+						if (preset) {
+							this.plugin.settings.indicatorFemaleGlyph = preset.female;
+							this.plugin.settings.indicatorMaleGlyph = preset.male;
+						}
+						await this.plugin.saveSettings();
+						if (preset) this.display();
+					});
+			});
+
+		new Setting(containerEl)
+			.setName("Female glyph")
+			.setDesc("Rendered before links to notes whose gender normalizes to female.")
+			.addText((text) =>
+				text
+					.setPlaceholder("❀")
+					.setValue(this.plugin.settings.indicatorFemaleGlyph)
+					.onChange(async (value) => {
+						this.plugin.settings.indicatorFemaleGlyph = value;
+						await this.plugin.saveSettings();
+					}),
+			);
+
+		new Setting(containerEl)
+			.setName("Male glyph")
+			.setDesc("Rendered before links to notes whose gender normalizes to male.")
+			.addText((text) =>
+				text
+					.setPlaceholder("⚔")
+					.setValue(this.plugin.settings.indicatorMaleGlyph)
+					.onChange(async (value) => {
+						this.plugin.settings.indicatorMaleGlyph = value;
+						await this.plugin.saveSettings();
+					}),
+			);
+
+		new Setting(containerEl)
+			.setName("Qualifying filename prefixes")
+			.setDesc(
+				'Comma-separated, case-insensitive. A link qualifies when its target filename starts with one of these, e.g. "Char - ". Links to other notes stay unmarked.',
+			)
+			.addText((text) =>
+				text
+					.setPlaceholder("Char - , World Group - ")
+					.setValue(this.plugin.settings.indicatorPrefixes)
+					.onChange(async (value) => {
+						this.plugin.settings.indicatorPrefixes = value;
+						await this.plugin.saveSettings();
+						await this.plugin.forceViewUpdate();
+					}),
+			);
+
+		new Setting(containerEl)
+			.setName("Gender field key")
+			.setDesc(
+				'Metadata key read from the target note, e.g. "gender" reads "gender:: Female" inline fields (and the same-named YAML frontmatter key when present).',
+			)
+			.addText((text) =>
+				text
+					.setPlaceholder("gender")
+					.setValue(this.plugin.settings.indicatorKey)
+					.onChange(async (value) => {
+						this.plugin.settings.indicatorKey = value;
+						await this.plugin.saveSettings();
+						await this.plugin.forceViewUpdate();
+					}),
+			);
+
+		// --- GROUP 5: STATISTICS ---
 		new Setting(containerEl).setName("Statistics").setHeading();
 
 		new Setting(containerEl)

@@ -414,6 +414,8 @@ export type HashMode =
 	| "strict-acronym"
 	| "phonetic-ipa";
 
+export type IndicatorGlyphStyleId = "glyphs" | "cjk" | "custom";
+
 export interface LinkColorSettings {
 	palette: PaletteType;
 	ignorePrefix: boolean;
@@ -438,6 +440,16 @@ export interface LinkColorSettings {
 	// link is shifted to a nearby variant of its base color for that page.
 	pageCollisionRepair: boolean;
 	repairDeltaEThreshold: number;
+	// --- Gender indicators ---
+	// Small glyphs before links whose resolved target matches a configured
+	// filename prefix and carries a gender field (frontmatter first, then the
+	// Dataview inline `gender:: Female` syntax in the note body).
+	indicatorsEnabled: boolean;
+	indicatorGlyphStyle: IndicatorGlyphStyleId;
+	indicatorFemaleGlyph: string;
+	indicatorMaleGlyph: string;
+	indicatorPrefixes: string;
+	indicatorKey: string;
 }
 
 export const DEFAULT_SETTINGS: LinkColorSettings = {
@@ -460,4 +472,11 @@ export const DEFAULT_SETTINGS: LinkColorSettings = {
 	// Per-page collision repair
 	pageCollisionRepair: true,
 	repairDeltaEThreshold: 12,
+	// Gender indicators
+	indicatorsEnabled: true,
+	indicatorGlyphStyle: "glyphs",
+	indicatorFemaleGlyph: "❀",
+	indicatorMaleGlyph: "⚔",
+	indicatorPrefixes: "Char - ",
+	indicatorKey: "gender",
 };
