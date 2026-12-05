@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
 	INDICATOR_GENDER_CORPUS,
 	bumpIndicatorRevision,
+	chooseIndicatorCarrier,
 	extractInlineFieldValue,
 	getIndicatorMap,
 	getIndicatorRevision,
@@ -131,6 +132,48 @@ describe("extractInlineFieldValue", () => {
 	it("escapes regex metacharacters in the key", () => {
 		expect(extractInlineFieldValue("a.b:: Male", "a.b")).toBe("Male");
 		expect(extractInlineFieldValue("axb:: Male", "a.b")).toBeUndefined();
+	});
+});
+
+describe("chooseIndicatorCarrier (exactly one glyph span per link)", () => {
+	it("piped link: the first alias deco carries, pre-pipe decos do not", () => {
+		const segment = [
+			{ isAlias: false, id: "target" },
+			{ isAlias: true, id: "alias" },
+		];
+		const carrier = chooseIndicatorCarrier(segment, true);
+		expect(carrier?.id).toBe("alias");
+		expect(segment.filter((d) => d.isAlias).length + segment.filter((d) => !d.isAlias).length).toBe(2);
+	});
+
+	it("multi-node alias: only the first alias deco carries", () => {
+		const segment = [
+			{ isAlias: false, id: "t1" },
+			{ isAlias: false, id: "t2" },
+			{ isAlias: true, id: "alias-1" },
+			{ isAlias: true, id: "alias-2" },
+		];
+		expect(chooseIndicatorCarrier(segment, true)?.id).toBe("alias-1");
+	});
+
+	it("plain link (no pipe): the target span carries", () => {
+		const segment = [{ isAlias: false, id: "target" }];
+		expect(chooseIndicatorCarrier(segment, false)?.id).toBe("target");
+	});
+
+	it("degenerate piped link (empty alias): the first target span carries", () => {
+		const segment = [{ isAlias: false, id: "target" }];
+		expect(chooseIndicatorCarrier(segment, true)?.id).toBe("target");
+	});
+
+	it("returns the same object instance (caller sets the flag on it)", () => {
+		const segment = [{ isAlias: false }, { isAlias: true }];
+		expect(chooseIndicatorCarrier(segment, true)).toBe(segment[1]);
+	});
+
+	it("is safe on an empty segment", () => {
+		expect(chooseIndicatorCarrier([], false)).toBeUndefined();
+		expect(chooseIndicatorCarrier([], true)).toBeUndefined();
 	});
 });
 

@@ -37,6 +37,10 @@ class FakeHost implements IndicatorHost {
 	activeReads = 0;
 	maxConcurrentReads = 0;
 	refreshes = 0;
+	/** When set, every read awaits this (in-flight race control). */
+	gate: Promise<void> | undefined;
+	/** Reject this many upcoming reads (file deleted mid-flight simulation). */
+	failReads = 0;
 
 	constructor(resolvable: boolean = true) {
 		this.resolve = resolvable
@@ -61,6 +65,12 @@ class FakeHost implements IndicatorHost {
 					this.maxConcurrentReads,
 					this.activeReads,
 				);
+				if (this.gate) await this.gate;
+				if (this.failReads > 0) {
+					this.failReads--;
+					this.activeReads--;
+					throw new Error("file deleted mid-flight");
+				}
 				const body = this.bodies.get(file.path) ?? "";
 				this.activeReads--;
 				return body;
@@ -193,6 +203,59 @@ describe("IndicatorAdapter backfill and sync lookup", () => {
 		expect(adapter.syncIndicatorClass("Char - Mystery", "src.md")).toBe("");
 		expect(host.reads).toBe(1);
 	});
+
+	it("falls through to the body field when frontmatter is present but null", async () => {
+		const host = new FakeHost();
+		host.addFile("Char - Fm.md", "gender:: Male");
+		host.frontmatter.set("Char - Fm.md", { gender: null });
+		const adapter = makeAdapter(host);
+
+		expect(adapter.syncIndicatorClass("Char - Fm", "src.md")).toBe("");
+		await settle(adapter);
+		expect(adapter.syncIndicatorClass("Char - Fm", "src.md")).toBe("lc-ind-m");
+	});
+
+	it("falls through to the body field when frontmatter is an unknown value", async () => {
+		const host = new FakeHost();
+		host.addFile("Char - Other.md", "gender:: Female");
+		host.frontmatter.set("Char - Other.md", { gender: "Other" });
+		const adapter = makeAdapter(host);
+
+		expect(adapter.syncIndicatorClass("Char - Other", "src.md")).toBe("");
+		await settle(adapter);
+		expect(adapter.syncIndicatorClass("Char - Other", "src.md")).toBe("lc-ind-f");
+	});
+
+	it("strips heading subpaths before resolution", async () => {
+		const host = new FakeHost();
+		host.addFile("Char - Nara Fumika.md", FEMALE_BODY);
+		const adapter = makeAdapter(host);
+
+		expect(adapter.syncIndicatorClass("Char - Nara Fumika#About", "src.md")).toBe("");
+		await settle(adapter);
+		expect(adapter.syncIndicatorClass("Char - Nara Fumika#About", "src.md")).toBe("lc-ind-f");
+	});
+
+	it("keys resolution per source context: ambiguous basenames resolve independently", async () => {
+		const host = new FakeHost();
+		host.addFile("Char - Kol (A).md", "gender:: Female");
+		host.addFile("Char - Kol (B).md", "gender:: Male");
+		host.resolve = (linkpath, sourcePath) => {
+			if (sourcePath.startsWith("Novel/A/")) return "Char - Kol (A).md";
+			if (sourcePath.startsWith("Novel/B/")) return "Char - Kol (B).md";
+			return null;
+		};
+		const adapter = makeAdapter(host);
+
+		expect(adapter.syncIndicatorClass("Char - Kol", "Novel/A/Chapter - T1.md")).toBe("");
+		expect(adapter.syncIndicatorClass("Char - Kol", "Novel/B/Chapter - T2.md")).toBe("");
+		await settle(adapter);
+		expect(adapter.syncIndicatorClass("Char - Kol", "Novel/A/Chapter - T1.md")).toBe("lc-ind-f");
+		expect(adapter.syncIndicatorClass("Char - Kol", "Novel/B/Chapter - T2.md")).toBe("lc-ind-m");
+		// Two independent entries, not one global overwrite of the same text.
+		const internals = adapter as unknown as { targetEntries: { size: number } };
+		expect(internals.targetEntries.size).toBe(2);
+	});
 });
 
 describe("IndicatorAdapter unresolved-link guard", () => {
@@ -224,6 +287,84 @@ describe("IndicatorAdapter unresolved-link guard", () => {
 		expect(adapter.syncIndicatorClass("Char - Ghost", "src.md")).toBe("");
 		await vi.advanceTimersByTimeAsync(20);
 		expect(adapter.syncIndicatorClass("Char - Ghost", "src.md")).toBe("lc-ind-m");
+	});
+});
+
+describe("IndicatorAdapter race and drain hardening", () => {
+	it("pump keeps draining after a backfill read rejects (file deleted mid-flight)", async () => {
+		const host = new FakeHost();
+		for (let i = 1; i <= 5; i++) {
+			host.addFile(`Char - Target${i}.md`, "gender:: Female");
+		}
+		host.failReads = 4;
+		const adapter = makeAdapter(host);
+
+		for (let i = 1; i <= 4; i++) {
+			adapter.syncIndicatorClass(`Char - Target${i}`, "src.md");
+		}
+		// Slots must be released by the rejection path; the queue drains.
+		await settle(adapter);
+		expect(host.reads).toBe(4);
+
+		// With the old bug the four leaked slots would starve the pump forever.
+		adapter.syncIndicatorClass("Char - Target5", "src.md");
+		await settle(adapter);
+		expect(adapter.syncIndicatorClass("Char - Target5", "src.md")).toBe("lc-ind-f");
+	});
+
+	it("discards an in-flight read that lands after invalidateFile purged the state", async () => {
+		const host = new FakeHost();
+		host.addFile("Char - Race.md", "gender:: Female", 100);
+		const adapter = makeAdapter(host);
+		let releaseGate!: () => void;
+		host.gate = new Promise<void>((resolve) => {
+			releaseGate = resolve;
+		});
+
+		adapter.syncIndicatorClass("Char - Race", "src.md");
+		await flush(); // pump started; the read hangs on the gate
+		expect(host.reads).toBe(1);
+
+		// The file is edited while the read is in flight: gender flips, mtime
+		// bumps, and the debounce window is entered via invalidateFile.
+		host.addFile("Char - Race.md", "gender:: Male", 200);
+		adapter.invalidateFile("Char - Race.md");
+
+		releaseGate();
+		host.gate = undefined;
+		await settle(adapter);
+		// The pre-edit value must NOT have been re-stored after the purge.
+		const internals = adapter as unknown as {
+			targetEntries: { has(key: string): boolean };
+		};
+		expect(internals.targetEntries.has("src.md|char - race")).toBe(false);
+		expect(adapter.syncIndicatorClass("Char - Race", "src.md")).toBe("");
+
+		// The next lookup re-queues and resolves with the POST-edit value.
+		await settle(adapter);
+		expect(adapter.syncIndicatorClass("Char - Race", "src.md")).toBe("lc-ind-m");
+	});
+
+	it("resetState keeps slots consistent with in-flight reads (no leaked/negative slots)", async () => {
+		const host = new FakeHost();
+		host.addFile("Char - Inflight.md", "gender:: Female");
+		const adapter = makeAdapter(host);
+		let releaseGate!: () => void;
+		host.gate = new Promise<void>((resolve) => {
+			releaseGate = resolve;
+		});
+
+		adapter.syncIndicatorClass("Char - Inflight", "src.md");
+		await flush(); // read in flight (hanging)
+		adapter.resetState(); // wipe with a read in flight
+		releaseGate();
+		host.gate = undefined;
+		// The in-flight read settles; its slot frees via the floor guard, and
+		// a fresh backfill still drains and marks (pump not starved).
+		await settle(adapter);
+		expect(adapter.syncIndicatorClass("Char - Inflight", "src.md")).toBe("");
+		await settle(adapter);
+		expect(adapter.syncIndicatorClass("Char - Inflight", "src.md")).toBe("lc-ind-f");
 	});
 });
 
@@ -352,12 +493,12 @@ describe("IndicatorAdapter settings and lifecycle", () => {
 		expect(host.refreshes).toBe(0);
 	});
 
-	it("disposes the managed style tag and re-creates on sync", () => {
+	it("disposes cleanly in a DOM-less environment (body props manager is a no-op)", () => {
 		const host = new FakeHost();
 		const adapter = makeAdapter(host);
 
-		// Node test environment: no `document`, so the style tag manager must
-		// stay a no-op that never throws.
+		// Node test environment: no `document`, so the body glyph-property
+		// manager must stay a no-op that never throws.
 		expect(() => adapter.syncSettings()).not.toThrow();
 		expect(() => adapter.dispose()).not.toThrow();
 		if (typeof document !== "undefined") {
