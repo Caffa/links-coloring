@@ -360,6 +360,31 @@ a.cm-underline:has(+ .consistent-link-alias) {
     -webkit-text-fill-color: inherit !important;
 }
 
+/* ===== Gender indicator markers ===== */
+/* The decoration pipeline adds .lc-ind-f / .lc-ind-m classes to the same
+ * mark spans and <a> elements that carry .consistent-link-* colors. The
+ * glyph CHARACTER comes from the plugin-managed
+ * <style id="link-colorer-indicator-glyphs"> tag (updated on settings
+ * change); this file only defines geometry. No color is ever set here —
+ * the marker inherits the link's color (currentColor semantics), so it
+ * works with every palette and theme. Disabled feature / empty glyph field
+ * ⇒ the managed tag emits nothing ⇒ content is not set ⇒ no marker box. */
+.lc-ind-f::before,
+.lc-ind-m::before {
+    font-size: 0.55em;
+    opacity: 0.7;
+    margin-right: 0.1em;
+    vertical-align: super;
+    color: inherit;
+    -webkit-text-fill-color: currentColor;
+}
+
+/* In reading view, keep the glyph from inheriting theme anchor styling. */
+.markdown-preview-view .lc-ind-f::before,
+.markdown-preview-view .lc-ind-m::before {
+    color: inherit !important;
+}
+
 /* In reading view, ensure our inline styles on <a> tags win.
  * Some themes set color via --link-color CSS variable which cascades. */
 .markdown-preview-view a.internal-link[style],

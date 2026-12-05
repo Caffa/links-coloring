@@ -47,6 +47,7 @@ import {
 } from "./performance-config";
 import { LimitedSet, debounce, perfTracker } from "./performance-config";
 import { repairPageColors, resetPageRepairState } from "./page-repair";
+import { IndicatorAdapter } from "./indicators-adapter";
 
 // --- Reading view DOM coloring ---
 
@@ -63,6 +64,7 @@ function colorLinksInElement(
 	el: HTMLElement,
 	settings: LinkColorSettings,
 	plugin: LinkColorPlugin,
+	sourcePath: string | null = null,
 ): void {
 	const isDarkMode = document.body.classList.contains("theme-dark");
 	const isMobile = document.body.classList.contains("is-mobile");
@@ -133,6 +135,12 @@ function colorLinksInElement(
 		link.style.setProperty("-webkit-text-fill-color", color, "important");
 		link.style.setProperty("--link-color", color, "important");
 		link.style.setProperty("--link-external-color", color, "important");
+		// Gender indicator: class on the same anchor; the glyph comes from a
+		// CSS ::before (content is supplied by the adapter's managed style tag).
+		plugin.indicatorAdapter?.syncElementClass(
+			link,
+			plugin.indicatorAdapter?.syncIndicatorClass(target, sourcePath) ?? "",
+		);
 	}
 
 	// Peer-facing signal: this pass pinned colors (new cache entries) —
@@ -550,6 +558,9 @@ export { getTextColorMap, getColorUsageMap, getLinkPaletteIndexMap } from "./col
 export default class LinkColorPlugin extends Plugin {
 	settings: LinkColorSettings;
 	editorExtension: Extension;
+	// Metadata adapter for gender indicators (indicators-adapter.ts); null
+	// until onload assigns it, and every consumer uses optional chaining.
+	indicatorAdapter: IndicatorAdapter | null = null;
 	// Public API object; assigned once settings are loaded.
 	api?: LinkColorerApi;
 	// Monotonic counter bumped whenever what getTargetColorMap() returns may
@@ -751,6 +762,11 @@ export default class LinkColorPlugin extends Plugin {
 		this.editorExtension = createLinkColorExtension(this, this.isMobile);
 		this.registerEditorExtension(this.editorExtension);
 
+		// --- Gender indicators: metadata adapter + managed glyph style tag ---
+		this.indicatorAdapter = new IndicatorAdapter(this);
+		this.indicatorAdapter.attach();
+		this.indicatorAdapter.syncSettings();
+
 		// --- Command: Show Link Collision Statistics ---
 		this.addCommand({
 			id: "show-link-collision-stats",
@@ -775,8 +791,8 @@ export default class LinkColorPlugin extends Plugin {
 
 		// --- Reading view link coloring (covers Dataview tables too) ---
 		// Use MarkdownPostProcessor for initial rendering of each section
-		this.registerMarkdownPostProcessor((el) => {
-			colorLinksInElement(el, this.settings, this);
+		this.registerMarkdownPostProcessor((el, ctx) => {
+			colorLinksInElement(el, this.settings, this, ctx.sourcePath);
 		});
 
 		// Also observe the active preview panes for dynamic updates (Dataview, etc.)
@@ -839,6 +855,7 @@ export default class LinkColorPlugin extends Plugin {
 				textColorMap.clear();
 				linkPaletteIndexMap.clear();
 				resetPageRepairState();
+				this.indicatorAdapter?.resetState();
 				// Clear precomputed files so they'll be recomputed with new theme colors
 				precomputedFiles.clear();
 				// Precompute colors for the current active file with new theme
@@ -1002,6 +1019,8 @@ export default class LinkColorPlugin extends Plugin {
 		colorUsageMap.clear();
 		linkPaletteIndexMap.clear();
 		resetPageRepairState();
+		this.indicatorAdapter?.dispose();
+		this.indicatorAdapter = null;
 		precomputedFiles.clear();
 		openedFiles.clear();
 		lastPrecomputeTime.clear();
@@ -1133,6 +1152,8 @@ export default class LinkColorPlugin extends Plugin {
 		this.app.workspace.updateOptions();
 		// Re-color reading view links when settings change
 		this.recolorAllReadingViews();
+		// Sync the indicator style tag / wipe stale indicator caches
+		this.indicatorAdapter?.syncSettings();
 		emitRecolorEvent(this, reason);
 	}
 
@@ -1142,6 +1163,7 @@ export default class LinkColorPlugin extends Plugin {
 		colorUsageMap.clear();
 		linkPaletteIndexMap.clear();
 		resetPageRepairState();
+		this.indicatorAdapter?.resetState();
 		precomputedFiles.clear();
 		// Clear precompute cooldown tracking
 		lastPrecomputeTime.clear();
@@ -1254,6 +1276,14 @@ export default class LinkColorPlugin extends Plugin {
 	}
 
 	/**
+	 * Indicator adapter hook: async backfills call this (debounced) when
+	 * gender data lands, so both renderers rebuild with new marker classes.
+	 */
+	refreshIndicators(): void {
+		void this.forceViewUpdate();
+	}
+
+	/**
 	 * Rebuild collision statistics from the current open workspace state.
 	 * Bypasses precomputed-file sticky guards and the precompute cooldown so
 	 * the modal can recover after cache wipes.
@@ -1317,6 +1347,7 @@ export function createLinkColorViewClass(
 					linkPaletteIndexMap.clear();
 					colorUsageMap.clear();
 					resetPageRepairState();
+					plugin.indicatorAdapter?.resetState();
 					// Peer-facing signal: the caches were wiped on this update, so
 					// previously fetched color maps (and the memo behind
 					// getTargetColorMap) must be rebuilt.
@@ -1557,9 +1588,16 @@ export function createLinkColorViewClass(
 					},
 				);
 
+				// Gender-indicator source path: the owning file for link resolution.
+				const indicatorSourcePath = plugin.indicatorAdapter?.sourcePathFromView(view) ?? null;
+
 				for (const deco of pendingDecos) {
 					const color = finalColors.get(deco.target);
 					if (!color) continue;
+					// Synchronous memo lookup: miss renders marker-free now and
+					// queues a batched async backfill (indicators-adapter.ts).
+					const indicatorClass = plugin.indicatorAdapter
+						?.syncIndicatorClass(deco.target, indicatorSourcePath) ?? "";
 					builder.add(
 						deco.from,
 						deco.to,
@@ -1567,7 +1605,8 @@ export function createLinkColorViewClass(
 							attributes: {
 								style: generateStyleString(color, plugin.settings),
 							},
-							class: deco.isAlias ? "consistent-link-alias" : "consistent-link-target",
+							class:
+								`${deco.isAlias ? "consistent-link-alias" : "consistent-link-target"}${indicatorClass ? ` ${indicatorClass}` : ""}`,
 						}),
 					);
 				}

@@ -41,6 +41,17 @@ function makeApp() {
 			// path override this to return file content.
 			cachedRead: () => Promise.resolve("") as Promise<string>,
 		},
+		// Minimal metadata index: the indicator adapter only needs lookups to
+		// miss and an event channel it never fires in these tests.
+		metadataCache: {
+			getFileCache: () => null,
+			getFirstLinkpathDest: () => null,
+			on: (name: string, callback: Handler) => {
+				if (!handlers.has(name)) handlers.set(name, []);
+				handlers.get(name)!.push(callback);
+				return { off: () => {} };
+			},
+		},
 		workspace: {
 			getActiveFile: () => null,
 			updateOptions: () => {},
