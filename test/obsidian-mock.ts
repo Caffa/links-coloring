@@ -55,3 +55,10 @@ export class Modal {
 export class Setting {}
 
 export class MarkdownView {}
+
+/**
+ * CM6 StateField stub — only used via view.state.field(editorInfoField) in
+ * IndicatorAdapter.sourcePathFromView, which tests never invoke (no CM views
+ * in vitest); the export just satisfies the module import.
+ */
+export const editorInfoField = {};
