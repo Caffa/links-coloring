@@ -66,6 +66,15 @@ interface BackfillJob {
 	sourcePath: string;
 }
 
+/**
+ * Resolution-state key: source context + cleaned target text. Two source
+ * files resolving the same ambiguous basename to DIFFERENT targets must not
+ * share one entry (a vault-root "" source must not overwrite a real one).
+ */
+function composeEntryKey(rawTarget: string, sourcePath: string | null): string {
+	return `${sourcePath ?? ""}|${rawTarget.trim().toLowerCase()}`;
+}
+
 const MAX_CONCURRENT_READS = 4;
 const UNRESOLVED_RETRY_MS = 5000;
 const METADATA_DEBOUNCE_MS = 500;
@@ -75,20 +84,30 @@ export class IndicatorAdapter {
 	private readonly host: IndicatorHost;
 	/** `path|mtime` → normalized gender (null = known-no-gender, final). */
 	private readonly genderByFile: LRUCache<string, IndicatorKind | null>;
-	/** Cleaned target text → entry; memoizes per unique target text. */
+	/**
+	 * `sourcePath|cleaned target` → resolved entry. Keyed per source context:
+	 * ambiguous duplicate basenames resolve differently from different source
+	 * files, and a wrong vault-root resolution must not stick globally.
+	 */
 	private readonly targetEntries: LRUCache<string, TargetEntry>;
-	/** Cleaned target text → last failed-resolution attempt (cold-start guard). */
+	/** Composed key → last failed-resolution attempt (cold-start guard). */
 	private readonly resolveAttempts: LRUCache<string, number>;
 	private readonly pending = new Map<string, BackfillJob>();
 	private readonly resolving = new Set<string>();
 	private activeReads = 0;
 	private pumpScheduled = false;
 	private storedNewValue = false;
+	/**
+	 * Bumped by invalidateFile()/resetState(): in-flight resolves capture it at
+	 * start and discard their value (never store) when it changed — otherwise a
+	 * read landing AFTER a metadata purge would re-write the pre-edit gender
+	 * and the stale marker would persist.
+	 */
+	private generation = 0;
 	private readonly onMetadataChanged: ((file: { path: string }) => void) & {
 		cancel(): void;
 	};
 	private readonly refresh: (() => void) & { cancel(): void };
-	private styleEl: HTMLStyleElement | null = null;
 	private syncedKey: string | null = null;
 	private syncedPrefixes: string | null = null;
 
@@ -124,7 +143,7 @@ export class IndicatorAdapter {
 	syncIndicatorClass(rawTarget: string, sourcePath: string | null): string {
 		const settings = this.host.settings;
 		if (!settings.indicatorsEnabled) return "";
-		const key = rawTarget.trim().toLowerCase();
+		const key = composeEntryKey(rawTarget, sourcePath);
 		const kind = getIndicatorMap(() => this.buildKindMap()).get(key);
 		if (kind) return indicatorClass(kind);
 		this.queueBackfill(rawTarget, key, sourcePath);
@@ -165,7 +184,7 @@ export class IndicatorAdapter {
 	 * saveSettings() and onload().
 	 */
 	syncSettings(): void {
-		this.syncStyleTag();
+		this.syncGlyphProperties();
 		const key = this.host.settings.indicatorKey.trim();
 		const prefixes = this.host.settings.indicatorPrefixes;
 		if (
@@ -184,6 +203,8 @@ export class IndicatorAdapter {
 	 * edits a natural miss; this purges the target-text memo too.
 	 */
 	invalidateFile(path: string): void {
+		// In-flight resolves that started before this edit are stale now.
+		this.generation++;
 		let changed = false;
 		for (const key of [...this.genderByFile.keys()]) {
 			if (key.startsWith(`${path}|`)) {
@@ -205,24 +226,31 @@ export class IndicatorAdapter {
 
 	/** Full wipe — wired into resetColorState/onunload/css-change/hash-mode wipe. */
 	resetState(): void {
+		// In-flight resolves started before the wipe must not re-store values
+		// from the purged state (they discard when the generation differs).
+		this.generation++;
 		this.genderByFile.clear();
 		this.targetEntries.clear();
 		this.resolveAttempts.clear();
 		this.pending.clear();
 		this.resolving.clear();
-		this.activeReads = 0;
+		// Do NOT zero activeReads here: reads already in flight hold their
+		// slots and release them via the floor-guarded decrement when their
+		// promises settle — zeroing would drive the counter negative and
+		// stall the pump below zero.
 		this.storedNewValue = false;
 		resetIndicatorState();
 	}
 
-	/** Unload cleanup: drop state, cancel timers, remove the managed style tag. */
+	/** Unload cleanup: drop state, cancel timers, clear the body glyph props. */
 	dispose(): void {
 		this.resetState();
 		this.onMetadataChanged.cancel();
 		this.refresh.cancel();
-		if (this.styleEl) {
-			this.styleEl.remove();
-			this.styleEl = null;
+		const style = this.bodyStyle();
+		if (style) {
+			style.removeProperty("--lc-ind-f");
+			style.removeProperty("--lc-ind-m");
 		}
 		this.syncedKey = null;
 		this.syncedPrefixes = null;
@@ -287,19 +315,30 @@ export class IndicatorAdapter {
 			this.pending.delete(key);
 			this.resolving.add(key);
 			this.activeReads += 1;
-			void this.resolveTarget(key, job).then((stored) => {
-				this.resolving.delete(key);
-				this.activeReads -= 1;
-				if (stored) this.storedNewValue = true;
-				this.pump();
-				// Batched peer signal: one revision bump + refresh per drain,
-				// and only when something actually landed in the caches.
-				if (this.activeReads === 0 && this.pending.size === 0 && this.storedNewValue) {
-					this.storedNewValue = false;
-					bumpIndicatorRevision();
-					this.refresh();
-				}
-			});
+			void this.resolveTarget(key, job)
+				.catch(() => {
+					// vault.cachedRead rejects when the target file is deleted
+					// mid-flight (sync/iCloud): nothing was cached, the slot
+					// must still be released and the pump must keep draining.
+					return false;
+				})
+				.then((stored) => {
+					this.resolving.delete(key);
+					this.activeReads = Math.max(0, this.activeReads - 1);
+					if (stored) this.storedNewValue = true;
+					this.pump();
+					// Batched peer signal: one revision bump + refresh per drain,
+					// and only when something actually landed in the caches.
+					if (
+						this.activeReads === 0 &&
+						this.pending.size === 0 &&
+						this.storedNewValue
+					) {
+						this.storedNewValue = false;
+						bumpIndicatorRevision();
+						this.refresh();
+					}
+				});
 		}
 	}
 
@@ -308,8 +347,12 @@ export class IndicatorAdapter {
 	 * value landed (false: unresolved — never cached as final — or unchanged).
 	 */
 	private async resolveTarget(key: string, job: BackfillJob): Promise<boolean> {
+		// Heading/block subpaths and stray pipes are linkpath noise for
+		// resolution; getFirstLinkpathDest handles "#" itself, but stripping
+		// here keeps the classifier and resolver on the same string.
+		const linkpath = job.target.trim().split(/[#^|]/u)[0] ?? "";
 		const dest = this.host.app.metadataCache.getFirstLinkpathDest(
-			job.target.trim(),
+			linkpath,
 			job.sourcePath,
 		);
 		if (!dest) {
@@ -319,22 +362,47 @@ export class IndicatorAdapter {
 			this.resolveAttempts.set(key, Date.now());
 			return false;
 		}
+		// Per-file gender is cached under the file's mtime, so a second link
+		// (or a post-invalidation requeue) never re-reads the same file.
+		const lruKey = `${dest.path}|${dest.stat.mtime}`;
+		const cached = this.genderByFile.get(lruKey);
+		if (cached !== undefined) {
+			return this.storeKind(key, lruKey, cached, dest.path);
+		}
+		// Stale-refill guard: if invalidateFile()/resetState() bumped the
+		// generation while this read was in flight, the value describes the
+		// pre-edit state — discard it rather than re-purging it into the maps.
+		const generation = this.generation;
 		const kind = await this.readGender(dest);
+		if (generation !== this.generation) {
+			return false;
+		}
+		return this.storeKind(key, lruKey, kind, dest.path);
+	}
+
+	private storeKind(
+		key: string,
+		lruKey: string,
+		kind: IndicatorKind | null,
+		path: string,
+	): boolean {
 		this.resolveAttempts.delete(key);
-		this.genderByFile.set(`${dest.path}|${dest.stat.mtime}`, kind);
+		this.genderByFile.set(lruKey, kind);
 		const previous = this.targetEntries.get(key);
-		this.targetEntries.set(key, { kind, path: dest.path });
+		this.targetEntries.set(key, { kind, path });
 		return (
 			previous === undefined ||
 			previous.kind !== kind ||
-			previous.path !== dest.path
+			previous.path !== path
 		);
 	}
 
 	/**
 	 * Frontmatter-first for future-proofing, then the Dataview inline field in
 	 * the body (`gender:: Female`) — the syntax the vault actually uses. Files
-	 * are ~500 bytes, so cachedRead is cheap; values normalize to f/m/null.
+	 * are ~500 bytes, so cachedRead is cheap; values normalize to f/m/null. A
+	 * frontmatter key that is PRESENT but null/empty/unknown ("Other") is not
+	 * a verdict — fall through to the body field before giving up.
 	 */
 	private async readGender(file: {
 		path: string;
@@ -343,48 +411,51 @@ export class IndicatorAdapter {
 		if (key.length === 0) return null;
 		const frontmatterValue =
 			this.host.app.metadataCache.getFileCache(file)?.frontmatter?.[key];
-		if (frontmatterValue !== undefined) {
-			return normalizeGender(frontmatterValue);
-		}
+		const frontmatterKind = normalizeGender(frontmatterValue);
+		if (frontmatterKind !== null) return frontmatterKind;
 		const body = await this.host.app.vault.cachedRead(file);
 		return normalizeGender(extractInlineFieldValue(body, key));
 	}
 
-	// --- managed style tag (dynamic glyph content; static geometry in styles.css) ---
+	// --- managed glyph properties (custom properties on <body>; no extra DOM node) ---
 
-	private syncStyleTag(): void {
-		// Node/defensive guard: vitest (and some embedded contexts) have no
-		// DOM at all — plugin-api tests stub `document` down to body.classList.
-		if (
-			typeof document === "undefined" ||
-			typeof (document as { createElement?: unknown }).createElement !== "function"
-		) {
+	/**
+	 * The glyph CHARACTER lives in CSS custom properties on <body> so
+	 * styles.css can say `content: var(--lc-ind-*, none)`: geometry stays in
+	 * the stylesheet, the feature is off when the properties are absent
+	 * (disabled setting, empty glyph field, or no DOM at all), and no <style>
+	 * element is created. Values are the quoted content strings ("❀") or the
+	 * bare keyword `none` for an empty glyph field.
+	 */
+	private syncGlyphProperties(): void {
+		const style = this.bodyStyle();
+		if (!style) return;
+		if (!this.host.settings.indicatorsEnabled) {
+			style.removeProperty("--lc-ind-f");
+			style.removeProperty("--lc-ind-m");
 			return;
 		}
-		if (!this.styleEl) {
-			this.styleEl = document.createElement("style");
-			this.styleEl.id = "link-colorer-indicator-glyphs";
-			document.head.appendChild(this.styleEl);
-		}
-		this.styleEl.textContent = this.styleTagText();
+		style.setProperty(
+			"--lc-ind-f",
+			this.contentValue(this.host.settings.indicatorFemaleGlyph),
+		);
+		style.setProperty(
+			"--lc-ind-m",
+			this.contentValue(this.host.settings.indicatorMaleGlyph),
+		);
 	}
 
-	private styleTagText(): string {
-		const settings = this.host.settings;
-		if (!settings.indicatorsEnabled) return "";
-		const rules = [
-			this.contentRule("lc-ind-f", settings.indicatorFemaleGlyph),
-			this.contentRule("lc-ind-m", settings.indicatorMaleGlyph),
-		];
-		return rules.join("");
+	/** Body style, guarded: vitest (and stubbed documents) may have no real DOM. */
+	private bodyStyle(): CSSStyleDeclaration | undefined {
+		if (typeof document === "undefined") return undefined;
+		const style = (document as { body?: { style?: CSSStyleDeclaration } })
+			.body?.style;
+		return style ?? undefined;
 	}
 
-	private contentRule(className: string, glyph: string): string {
-		if (glyph.length === 0) {
-			return `.${className}::before{content:none}`;
-		}
+	private contentValue(glyph: string): string {
 		const escaped = glyph.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-		return `.${className}::before{content:"${escaped}"}`;
+		return escaped.length > 0 ? `"${escaped}"` : "none";
 	}
 
 	// --- tiny window-free debounce (the shared util couples to window.setTimeout) ---

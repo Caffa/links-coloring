@@ -297,6 +297,8 @@ export class LinkColorSettingTab extends PluginSettingTab {
 					.setValue(this.plugin.settings.indicatorFemaleGlyph)
 					.onChange(async (value) => {
 						this.plugin.settings.indicatorFemaleGlyph = value;
+						// Editing a glyph field means the preset no longer describes it.
+						this.plugin.settings.indicatorGlyphStyle = "custom";
 						await this.plugin.saveSettings();
 					}),
 			);
@@ -310,6 +312,8 @@ export class LinkColorSettingTab extends PluginSettingTab {
 					.setValue(this.plugin.settings.indicatorMaleGlyph)
 					.onChange(async (value) => {
 						this.plugin.settings.indicatorMaleGlyph = value;
+						// Editing a glyph field means the preset no longer describes it.
+						this.plugin.settings.indicatorGlyphStyle = "custom";
 						await this.plugin.saveSettings();
 					}),
 			);
@@ -317,7 +321,10 @@ export class LinkColorSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("Qualifying filename prefixes")
 			.setDesc(
-				'Comma-separated, case-insensitive. A link qualifies when its target filename starts with one of these, e.g. "Char - ". Links to other notes stay unmarked.',
+				'Comma-separated, case-insensitive. Matching is on the target file\'s basename ' +
+				'(path-inclusive prefixes are not needed), e.g. "Char - " qualifies ' +
+				'[[Char - X]] anywhere in the vault. Notes without the field, with ' +
+				'unknown gender values, or outside the prefixes stay unmarked.',
 			)
 			.addText((text) =>
 				text
@@ -325,8 +332,9 @@ export class LinkColorSettingTab extends PluginSettingTab {
 					.setValue(this.plugin.settings.indicatorPrefixes)
 					.onChange(async (value) => {
 						this.plugin.settings.indicatorPrefixes = value;
+						// saveSettings already syncs the adapter (cache reset) and
+						// triggers the view updates; no per-keystroke force needed.
 						await this.plugin.saveSettings();
-						await this.plugin.forceViewUpdate();
 					}),
 			);
 
@@ -342,7 +350,6 @@ export class LinkColorSettingTab extends PluginSettingTab {
 					.onChange(async (value) => {
 						this.plugin.settings.indicatorKey = value;
 						await this.plugin.saveSettings();
-						await this.plugin.forceViewUpdate();
 					}),
 			);
 

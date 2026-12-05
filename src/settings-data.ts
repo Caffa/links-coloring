@@ -414,7 +414,11 @@ export type HashMode =
 	| "strict-acronym"
 	| "phonetic-ipa";
 
-export type IndicatorGlyphStyleId = "glyphs" | "cjk" | "custom";
+import { type IndicatorGlyphStyleId } from "./indicators";
+// The glyph-style ids are declared next to their presets in the Obsidian-free
+// indicators core; re-exported here for settings consumers (canonical import
+// remains `./indicators`).
+export type { IndicatorGlyphStyleId };
 
 export interface LinkColorSettings {
 	palette: PaletteType;

@@ -167,6 +167,26 @@ export function extractInlineFieldValue(
 	return first;
 }
 
+// --- One-span carrier selection ---
+
+/**
+ * Pick the ONE decoration that carries the marker glyph among a link's
+ * decoration segment. Piped links render their alias as the visible span
+ * (the pre-pipe span is hidden in Live Preview) — marking both would double
+ * the glyph in Source mode and transiently under the cursor. The carrier is
+ * the first alias deco; degenerate piped links (empty alias) and plain
+ * links carry it on their (first) target span.
+ */
+export function chooseIndicatorCarrier<T extends { isAlias: boolean }>(
+	segment: readonly T[],
+	hasPipe: boolean,
+): T | undefined {
+	if (segment.length === 0) return undefined;
+	return hasPipe
+		? (segment.find((d) => d.isAlias) ?? segment[0])
+		: segment[0];
+}
+
 // --- Revision-counter memo (copy of getTargetColorMap/getColorRevision) ---
 
 let indicatorRevision = 0;
