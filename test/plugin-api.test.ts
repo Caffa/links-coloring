@@ -22,6 +22,7 @@ import {
 	resetDarkModeRevision,
 	textColorMap,
 } from "../src/color-core";
+import { bumpIndicatorRevision } from "../src/indicators";
 import { stripPrefix } from "../src/color-utils";
 
 const MANIFEST = JSON.parse(
@@ -409,6 +410,40 @@ describe("plugin color primitive API", () => {
 		const after = plugin.getTargetColorMap();
 		expect(after).not.toBe(stale);
 		expect(after.size).toBe(0);
+	});
+
+	it("view update rebuilds when the indicator revision bump lands (async backfill path)", async () => {
+		const { plugin } = await makeLoadedPlugin();
+		const ViewClass = createLinkColorViewClass(plugin, false);
+		const fakeView = { visibleRanges: [] } as unknown as EditorView;
+		const view = new ViewClass(fakeView); // constructor build syncs the tracking
+		const adapter = plugin.indicatorAdapter!;
+		// sourcePathFromView is consulted exactly once per buildDecorations —
+		// a call count proxy for "the decorations were rebuilt".
+		const buildSpy = vi.spyOn(adapter, "sourcePathFromView");
+		const fakeState = { field: () => undefined } as unknown as EditorState;
+		const drive = () =>
+			view.update({
+				docChanged: false,
+				viewportChanged: false,
+				focusChanged: false,
+				startState: fakeState,
+				state: fakeState,
+				view: fakeView,
+			} as unknown as ViewUpdate);
+
+		// refreshIndicators() dispatches flagless `{}` updates; without the
+		// indicator term this update would NOT rebuild.
+		drive();
+		expect(buildSpy).not.toHaveBeenCalled();
+
+		bumpIndicatorRevision(); // async backfill fill lands
+		drive();
+		expect(buildSpy).toHaveBeenCalledTimes(1);
+
+		// Revision tracked: no rebuild loop on subsequent flagless updates.
+		drive();
+		expect(buildSpy).toHaveBeenCalledTimes(1);
 	});
 
 	it("getTargetColorMap keeps the newest color after a palette change (last entry wins)", async () => {

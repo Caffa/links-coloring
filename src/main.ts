@@ -48,6 +48,7 @@ import {
 import { LimitedSet, debounce, perfTracker } from "./performance-config";
 import { repairPageColors, resetPageRepairState } from "./page-repair";
 import { IndicatorAdapter } from "./indicators-adapter";
+import { chooseIndicatorCarrier, getIndicatorRevision } from "./indicators";
 
 // --- Reading view DOM coloring ---
 
@@ -65,6 +66,7 @@ function colorLinksInElement(
 	settings: LinkColorSettings,
 	plugin: LinkColorPlugin,
 	sourcePath: string | null = null,
+	applyIndicators = true,
 ): void {
 	const isDarkMode = document.body.classList.contains("theme-dark");
 	const isMobile = document.body.classList.contains("is-mobile");
@@ -136,11 +138,15 @@ function colorLinksInElement(
 		link.style.setProperty("--link-color", color, "important");
 		link.style.setProperty("--link-external-color", color, "important");
 		// Gender indicator: class on the same anchor; the glyph comes from a
-		// CSS ::before (content is supplied by the adapter's managed style tag).
-		plugin.indicatorAdapter?.syncElementClass(
-			link,
-			plugin.indicatorAdapter?.syncIndicatorClass(target, sourcePath) ?? "",
-		);
+		// CSS ::before (content is supplied by the adapter's body properties).
+		// Source-mode/LP DOM passes stay marker-free: markers there are owned
+		// by the CM6 decorations, and both painting would double the glyph.
+		if (applyIndicators) {
+			plugin.indicatorAdapter?.syncElementClass(
+				link,
+				plugin.indicatorAdapter?.syncIndicatorClass(target, sourcePath) ?? "",
+			);
+		}
 	}
 
 	// Peer-facing signal: this pass pinned colors (new cache entries) —
@@ -156,17 +162,21 @@ function colorLinksInElement(
 /**
  * Watch a container element for changes (Dataview re-renders, etc.) and re-apply link colors.
  * Returns the observer so it can be disconnected later.
+ * `sourcePath` resolves link targets for indicators; `applyIndicators` is
+ * false for source-view/LP containers whose markers the CM6 decorations own.
  */
 function observeLinksInContainer(
 	container: HTMLElement,
 	_plugin: LinkColorPlugin,
+	sourcePath: string | null = null,
+	applyIndicators = true,
 ): MutationObserver {
 	// Bug 8 fix: Initial coloring uses plugin.settings directly (not the captured
 	// parameter), ensuring the latest settings are always used even if they changed
 	// between observer creation and the first mutation.
 	const plugin = _plugin;
 	// Initial coloring pass
-	colorLinksInElement(container, plugin.settings, plugin);
+	colorLinksInElement(container, plugin.settings, plugin, sourcePath, applyIndicators);
 
 	const observer = new MutationObserver((mutations) => {
 		// Performance: Filter mutations more aggressively
@@ -206,7 +216,7 @@ function observeLinksInContainer(
 		}
 		
 		if (shouldRecolor) {
-			colorLinksInElement(container, plugin.settings, plugin);
+			colorLinksInElement(container, plugin.settings, plugin, sourcePath, applyIndicators);
 		}
 	});
 
@@ -234,6 +244,10 @@ const lastPrecomputeTime = new Map<string, number>();
 let lastKnownSeed: number = -1;
 // Track last known hash mode to detect changes and invalidate cache
 let lastKnownHashMode: HashMode | null = null;
+// Indicator revision tracking, mirroring lastKnownSeed: the rebuild predicate
+// must catch the revision bump an async backfill makes between transactions,
+// because `{}`-dispatch updates carry no other changed flag.
+let lastKnownIndicatorRevision = -1;
 
 // Mobile fix: CM6 parses only an initial window (~3000 chars) eagerly, so the
 // first buildDecorations() can run against an incomplete syntax tree and
@@ -766,6 +780,7 @@ export default class LinkColorPlugin extends Plugin {
 		this.indicatorAdapter = new IndicatorAdapter(this);
 		this.indicatorAdapter.attach();
 		this.indicatorAdapter.syncSettings();
+		lastKnownIndicatorRevision = getIndicatorRevision();
 
 		// --- Command: Show Link Collision Statistics ---
 		this.addCommand({
@@ -1027,6 +1042,7 @@ export default class LinkColorPlugin extends Plugin {
 		currentParentFolderPath = null;
 		lastKnownSeed = -1;
 		lastKnownHashMode = null;
+		lastKnownIndicatorRevision = -1;
 		resetDarkModeRevision();
 		fileSwitchesSinceLastRerollCheck = 0;
 	}
@@ -1044,6 +1060,9 @@ export default class LinkColorPlugin extends Plugin {
 		// Find all markdown preview view containers
 		this.app.workspace.iterateRootLeaves((leaf) => {
 			if (leaf.view instanceof MarkdownView) {
+				// Owning file for indicator link resolution (may be null while
+				// the view loads).
+				const sourcePath = leaf.view.file?.path ?? null;
 				// The preview container is available via view.containerEl
 				const previewEl = leaf.view.containerEl.querySelector(
 					".markdown-preview-view",
@@ -1052,6 +1071,8 @@ export default class LinkColorPlugin extends Plugin {
 					const observer = observeLinksInContainer(
 						previewEl as HTMLElement,
 						this,
+						sourcePath,
+						true, // markers apply in reading containers
 					);
 					this.readingViewObservers.push(observer);
 				}
@@ -1065,6 +1086,8 @@ export default class LinkColorPlugin extends Plugin {
 					const observer = observeLinksInContainer(
 						sourceEl as HTMLElement,
 						this,
+						sourcePath,
+						false, // colors only: CM6 decorations own LP/source markers
 					);
 					this.readingViewObservers.push(observer);
 				}
@@ -1079,6 +1102,8 @@ export default class LinkColorPlugin extends Plugin {
 						const observer = observeLinksInContainer(
 							contentEl as HTMLElement,
 							this,
+							sourcePath,
+							true,
 						);
 						this.readingViewObservers.push(observer);
 					}
@@ -1105,17 +1130,20 @@ export default class LinkColorPlugin extends Plugin {
 	private recolorAllReadingViews() {
 		this.app.workspace.iterateRootLeaves((leaf) => {
 			if (leaf.view instanceof MarkdownView) {
+				// Owning file for indicator link resolution (may be null while
+				// the view loads).
+				const sourcePath = leaf.view.file?.path ?? null;
 				const previewEl = leaf.view.containerEl.querySelector(
 					".markdown-preview-view",
 				);
 				if (previewEl) {
-					colorLinksInElement(previewEl as HTMLElement, this.settings, this);
+					colorLinksInElement(previewEl as HTMLElement, this.settings, this, sourcePath, true);
 				}
 				const sourceEl = leaf.view.containerEl.querySelector(
 					".markdown-source-view",
 				);
 				if (sourceEl) {
-					colorLinksInElement(sourceEl as HTMLElement, this.settings, this);
+					colorLinksInElement(sourceEl as HTMLElement, this.settings, this, sourcePath, false);
 				}
 
 				// Mobile-specific: also recolor the reading view container
@@ -1124,7 +1152,7 @@ export default class LinkColorPlugin extends Plugin {
 						".markdown-reading-view",
 					);
 					if (readingEl) {
-						colorLinksInElement(readingEl as HTMLElement, this.settings, this);
+						colorLinksInElement(readingEl as HTMLElement, this.settings, this, sourcePath, true);
 					}
 				}
 			}
@@ -1173,6 +1201,9 @@ export default class LinkColorPlugin extends Plugin {
 		// Reset seed tracking to force view update on next render
 		// Setting to -1 ensures next view update will detect seed change
 		lastKnownSeed = -1;
+		// Same for the indicator revision: a reset means one forced rebuild even
+		// if the indicator revision itself was not observed to change.
+		lastKnownIndicatorRevision = -1;
 		// Keep hash mode tracking at its current value.
 		// After a reroll, the caches are empty and will be repopulated by priorityPrecompute / view update.
 		// If lastKnownHashMode were reset to null, the next CM6 ViewPlugin update would see
@@ -1340,6 +1371,12 @@ export function createLinkColorViewClass(
 				// Check if hash mode changed (requires cache invalidation)
 				const currentHashMode = plugin.settings.hashMode;
 				const hashModeChanged = lastKnownHashMode !== currentHashMode;
+				// Check if the indicator revision changed: async gender backfills
+				// bump it and refreshIndicators() dispatches a flagless `{}` — the
+				// only rebuild signal in that update is this revision term.
+				const currentIndicatorRevision = getIndicatorRevision();
+				const indicatorRevisionChanged =
+					lastKnownIndicatorRevision !== currentIndicatorRevision;
 				
 				// Clear cache when hash mode changes to ensure colors update immediately
 				if (hashModeChanged) {
@@ -1367,6 +1404,7 @@ export function createLinkColorViewClass(
 					update.viewportChanged ||
 					seedChanged ||
 					hashModeChanged ||
+					indicatorRevisionChanged ||
 					update.focusChanged ||
 					treeChanged;
 				
@@ -1387,6 +1425,7 @@ export function createLinkColorViewClass(
 				// Update the tracked values after processing
 				lastKnownSeed = currentSeed;
 				lastKnownHashMode = currentHashMode;
+				lastKnownIndicatorRevision = currentIndicatorRevision;
 			}
 
 			destroy(): void {
@@ -1453,6 +1492,9 @@ export function createLinkColorViewClass(
 					to: number;
 					target: string;
 					isAlias: boolean;
+					// Exactly one span per link carries the gender glyph (set at
+					// link end); the others would render a duplicate ::before.
+					indicatorCarrier?: boolean;
 				}
 				const pendingDecos: PendingDeco[] = [];
 				const recordTargets: string[] = [];
@@ -1470,6 +1512,9 @@ export function createLinkColorViewClass(
 				let hasPipe = false;
 				let targetTextBuffer = "";
 				let linkCount = 0;
+				// Decoration index where the current link's segment starts — the
+				// carrier (exactly one span) is designated when the link closes.
+				let linkStartIndex = pendingDecos.length;
 
 				// Debug: Check visible ranges on mobile
 				const visibleRanges = view.visibleRanges;
@@ -1498,6 +1543,7 @@ export function createLinkColorViewClass(
 								inLink = true;
 								hasPipe = false;
 								targetTextBuffer = "";
+								linkStartIndex = pendingDecos.length;
 								return;
 							}
 
@@ -1508,6 +1554,12 @@ export function createLinkColorViewClass(
 									// Completed link: its canonical (base) color is recorded
 									// into the caches below, in document order.
 									recordTargets.push(targetTextBuffer);
+									// Exactly one span of this link carries the marker.
+									const carrier = chooseIndicatorCarrier(
+										pendingDecos.slice(linkStartIndex),
+										hasPipe,
+									);
+									if (carrier) carrier.indicatorCarrier = true;
 								}
 								inLink = false;
 								isEmbed = false;
@@ -1594,10 +1646,16 @@ export function createLinkColorViewClass(
 				for (const deco of pendingDecos) {
 					const color = finalColors.get(deco.target);
 					if (!color) continue;
-					// Synchronous memo lookup: miss renders marker-free now and
-					// queues a batched async backfill (indicators-adapter.ts).
-					const indicatorClass = plugin.indicatorAdapter
-						?.syncIndicatorClass(deco.target, indicatorSourcePath) ?? "";
+					// Synchronous memo lookup (carriers only): a miss renders
+					// marker-free now and queues a batched async backfill
+					// (indicators-adapter.ts); the backfill's revision bump
+					// rebuilds via the update() predicate.
+					const indicatorClass = deco.indicatorCarrier
+						? plugin.indicatorAdapter?.syncIndicatorClass(
+								deco.target,
+								indicatorSourcePath,
+							) ?? ""
+						: "";
 					builder.add(
 						deco.from,
 						deco.to,
@@ -1624,6 +1682,10 @@ export function createLinkColorViewClass(
 				) {
 					plugin.bumpColorRevision();
 				}
+
+				// Indicator tracking: this build consulted getIndicatorRevision()
+				// for its lookups, so it absorbs any backfill bump it observed.
+				lastKnownIndicatorRevision = getIndicatorRevision();
 
 				return builder.finish();
 			}
