@@ -7,7 +7,7 @@
  * and the far pair #88C0D0 / #BF616A (ΔE00 ≈ 48.6).
  */
 import { beforeEach, describe, expect, it } from "vitest";
-import { deltaE2000, srgbHexToCielab } from "../src/color-distance";
+import { type Lab, deltaE2000, srgbHexToCielab } from "../src/color-distance";
 import {
 	buildVariantLadder,
 	repairPageColors,
@@ -119,7 +119,7 @@ describe("repairPageColors", () => {
 		expect([...first.entries()]).toEqual([...second.entries()]);
 	});
 
-	it("(f) ladder exhaust: every target still gets a color and distinct colors respect the floor", () => {
+	it("(f) ladder exhaust: every target still gets a color and duplicates only follow exhaustion", () => {
 		// #e18da7's ladder spacing stays ≥ 4, so threshold 6 (floor 4) is the
 		// calibrated stress case for this fixture (see ladder spacing below).
 		resetPageRepairState();
@@ -128,16 +128,27 @@ describe("repairPageColors", () => {
 		const ladder = buildVariantLadder(base);
 		expect(ladder.length).toBeGreaterThan(10);
 
+		// More same-base targets than base + ladder colors, so the exhaust
+		// fallback has to engage.
 		const targets = Array.from({ length: ladder.length + 3 }, (_, i) => `Target ${i}`);
 		const map = repairPageColors(targets, () => base, { enabled: true, threshold });
 
-		// Every target is assigned a color.
+		// Every target is assigned a color, and nothing outside base + ladder
+		// is ever invented.
 		expect(map.size).toBe(targets.length);
-		// All ladder variants are used before any color repeats (duplicates are
-		// only possible once base + full ladder are taken — pigeonhole).
-		expect(new Set(map.values()).size).toBe(ladder.length + 1);
-		// No pair of distinct assigned colors falls below (threshold - 2).
-		const assignedColors = [...new Set(map.values())];
+		const assignedColors = [...new Set(map.values())].map((hex) => hex.toLowerCase());
+		for (const hex of assignedColors) {
+			expect(hex === base || ladder.includes(hex)).toBe(true);
+		}
+		// Duplicates do happen under round-robin here (the fallback re-issues
+		// cycle positions the ladder-clearing phase already took).
+		expect(assignedColors.length).toBeLessThan(targets.length);
+
+		// Pinned invariant: a repeated color is only ever issued to a target
+		// whose ladder is exhausted — no ladder variant cleared the floor
+		// against the colors assigned before it. The measured pairwise floor
+		// for this fixture is ≈ 4.16 (ladder spacing ≥ 4), so distinct colors
+		// still respect (threshold - 2).
 		let minPair = Infinity;
 		for (let i = 0; i < assignedColors.length; i++) {
 			for (let j = i + 1; j < assignedColors.length; j++) {
@@ -149,6 +160,47 @@ describe("repairPageColors", () => {
 			}
 		}
 		expect(minPair).toBeGreaterThanOrEqual(threshold - 2);
+
+		const assignedLabs: Lab[] = [];
+		const seen = new Set<string>();
+		let duplicates = 0;
+		for (let i = 0; i < targets.length; i++) {
+			const hex = map.get(targets[i]!)!.toLowerCase();
+			if (seen.has(hex)) {
+				duplicates++;
+				const nothingClears = ladder.every((candidate) =>
+					assignedLabs.some((assigned) => deltaE2000(srgbHexToCielab(candidate), assigned) < threshold),
+				);
+				expect(nothingClears).toBe(true);
+			}
+			seen.add(hex);
+			assignedLabs.push(srgbHexToCielab(hex));
+		}
+		expect(duplicates).toBeGreaterThan(0);
+	});
+
+	it("(g) exhaust fallback is deterministic and cycles [base, ...ladder] in order", () => {
+		// Enough same-base targets to exhaust the ladder, wrap the cycle, and
+		// keep going — proving position-based round-robin, not a maximin pick.
+		resetPageRepairState();
+		const base = "#e18da7";
+		const threshold = 6;
+		const ladder = buildVariantLadder(base);
+		const cycle = [base, ...ladder];
+		const targets = Array.from({ length: cycle.length * 2 }, (_, i) => `Target ${i}`);
+
+		const first = repairPageColors(targets, () => base, { enabled: true, threshold });
+		const second = repairPageColors(targets, () => base, { enabled: true, threshold });
+		expect([...first.entries()]).toEqual([...second.entries()]);
+
+		// Once the ladder exhausts (the base is re-issued), the exhaust suffix
+		// walks the cycle in order and wraps only after the full cycle.
+		const colors = targets.map((t) => first.get(t)!.toLowerCase());
+		const firstExhaust = colors.indexOf(cycle[0]!.toLowerCase(), 1);
+		expect(firstExhaust).toBeGreaterThan(0);
+		for (let i = firstExhaust; i < targets.length; i++) {
+			expect(colors[i]).toBe(cycle[(i - firstExhaust) % cycle.length]!.toLowerCase());
+		}
 	});
 
 	it("handles a near-gray base with an empty ladder without failing", () => {

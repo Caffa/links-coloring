@@ -24,7 +24,11 @@ export default tseslint.config(
 	...obsidianmd.configs.recommended,
 	{
 		// Allow the technical metric names used in settings UI text
-		// (src/settings.ts collision-repair toggle/slider).
+		// (src/settings.ts collision-repair toggle/slider). The plugin must be
+		// declared in the same config object that names its rules (eslint 9).
+		plugins: {
+			obsidianmd,
+		},
 		rules: {
 			"obsidianmd/ui/sentence-case": [
 				"error",

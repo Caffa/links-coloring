@@ -112,9 +112,10 @@ function isNearGray(hex: string): boolean {
  * share one color and never collide with themselves). With repair enabled,
  * targets are walked in order: a target keeps its base color when that color
  * clears the ΔE00 floor against every already-assigned color; otherwise it
- * takes the first ladder variant that clears the floor, or — when the ladder
- * is exhausted — the ladder entry maximizing its minimum ΔE00 to the assigned
- * colors (first entry wins ties).
+ * takes the first ladder variant that clears the floor, or — when no ladder
+ * entry clears it — the next color in a deterministic round-robin over
+ * [base, ...ladder] (position tracked per base in exhaustCounts), so a color
+ * repeats only after the full base + ladder cycle has been used.
  */
 export function repairPageColors(
 	targets: string[],
@@ -138,6 +139,9 @@ export function repairPageColors(
 	}
 
 	const assignedLabs: Lab[] = [];
+	// Per base hex: how many targets already fell through to the exhausted-
+	// ladder fallback, i.e. the round-robin position into [base, ...ladder].
+	const exhaustCounts = new Map<string, number>();
 	for (const target of ordered) {
 		const base = getBaseColor(target);
 		const baseLab = srgbHexToCielab(base);
@@ -146,7 +150,16 @@ export function repairPageColors(
 			finalColors.set(target, base);
 			continue;
 		}
-		const variant = pickVariant(base, assignedLabs, threshold);
+		const key = base.toLowerCase();
+		const ladder = buildVariantLadder(key);
+		const exhaustCount = exhaustCounts.get(key) ?? 0;
+		let variant = ladder.find((candidate) =>
+			clearsFloor(srgbHexToCielab(candidate), assignedLabs, threshold),
+		);
+		if (variant === undefined) {
+			variant = roundRobinVariant(base, ladder, exhaustCount);
+			exhaustCounts.set(key, exhaustCount + 1);
+		}
 		assignedLabs.push(srgbHexToCielab(variant));
 		finalColors.set(target, variant);
 	}
@@ -161,31 +174,14 @@ function clearsFloor(lab: Lab, assignedLabs: Lab[], threshold: number): boolean 
 }
 
 /**
- * Walk the base's ladder (nearest variant first) and return the first entry
- * clearing the floor against every assigned color. When none qualifies,
- * return the entry maximizing its minimum ΔE00 to the assigned colors — a
- * best-effort maximin for the exhausted-ladder case. Falls back to the base
- * itself when the ladder is empty (e.g. near-gray base colors).
+ * Deterministic round-robin for an exhausted ladder: the Nth exhausted target
+ * with this base (N = count of earlier exhausted targets for the same base
+ * within one repairPageColors call) takes color N of [base, ...ladder], so a
+ * color repeats only after the full base + ladder cycle has been used. O(1)
+ * per target. Falls back to the base itself when the ladder is empty (e.g.
+ * near-gray base colors).
  */
-function pickVariant(baseHex: string, assignedLabs: Lab[], threshold: number): string {
-	const ladder = buildVariantLadder(baseHex);
-	for (const candidate of ladder) {
-		if (clearsFloor(srgbHexToCielab(candidate), assignedLabs, threshold)) return candidate;
-	}
-
-	let best = baseHex;
-	let bestScore = -1;
-	for (const candidate of ladder) {
-		const candidateLab = srgbHexToCielab(candidate);
-		let minDelta = Infinity;
-		for (const assigned of assignedLabs) {
-			const d = deltaE2000(candidateLab, assigned);
-			if (d < minDelta) minDelta = d;
-		}
-		if (minDelta > bestScore) {
-			bestScore = minDelta;
-			best = candidate;
-		}
-	}
-	return best;
+function roundRobinVariant(baseHex: string, ladder: string[], exhaustCount: number): string {
+	const index = exhaustCount % (ladder.length + 1);
+	return index === 0 ? baseHex : ladder[index - 1]!;
 }

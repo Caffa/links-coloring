@@ -102,6 +102,8 @@ app.workspace.on('css-change', () => refreshColors());
 
 It ignores embeds (the `![[link]]` format).
 
+- Known limitation: Live Preview repairs collisions only in the visible viewport, so on very collision-dense pages a link's shade can flip while you scroll; reading view always repairs the whole page.
+
 ## Installation
 
 1.  Download the latest release from the Releases tab.
