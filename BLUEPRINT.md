@@ -34,14 +34,12 @@ Implemented the memo's Rank 1: on every page render, unique targets are walked i
 
 Next: runtime-test the two renderers against a real vault page (wiring is typechecked and traced but has no DOM/CM6-level test), consider patching nord and perceptual_no_neon to clear the ΔE00 10 floor.
 
+https://discord.com/channels/1486966847810043924/1578663097672007831
+
 ### 2026-12-05 — Research memo on perceptual link-color thresholds
 
 Analyzed the plugin's color-computation performance and collision-avoidance behavior, then committed a research memo (`research/perceptual-link-color-distinctness-2026-12-05.md`, commit 6dabf97). It covers CIEDE2000 thresholds (ΔE00 ≥ 10 floor for adjacent link text), an OKLab search metric, birthday-collision math for hash→palette assignment, and three ranked algorithm proposals. It also flags two palette defects: nord's worst pair is ΔE00 6.9 and perceptual_no_neon is 9.3, both under the floor. No source code changed.
 
 Next: prototype the top-ranked proposal (two-tier stable base + per-page repair pass) and patch nord and perceptual_no_neon to clear the ΔE00 10 floor.
-
-https://discord.com/channels/1486966847810043924/1578663097672007831
-
-<!-- Newer log entry above. -->
 
 https://discord.com/channels/1486966847810043924/1578663097672007831
