@@ -21,12 +21,21 @@ discord_channel: https://discord.com/channels/1486966847810043924/14974482787391
 
 ## Where it stands
 
-- Working Obsidian plugin: hashes each internal link's text to a stable color from a chosen palette (Vibrant, Pastel, Dracula, Nord, Gruvbox, and more), adjusts for light/dark mode, and exposes a public API other plugins can call.
-- The color pipeline is memoized (`getTargetColorMap` is memoized behind the color revision, keeps the newest color per cleaned text) and its contracts and call cost are pinned by tests and benchmarks.
+- Working Obsidian plugin: hashes each internal link's text to a stable color from a chosen palette (Vibrant, Pastel, Dracula, Nord, Gruvbox, and more), adjusts for light/dark mode, and exposes a public API other plugins can call. The pipeline is memoized behind the color revision, and its contracts and call cost are pinned by tests and benchmarks.
 - A Dec 5 research memo set a perceptual bar for palette design: adjacent link text should be at least ΔE00 10 apart. Two palettes fall short today — nord's worst pair measures 6.9 and perceptual_no_neon 9.3.
-- The memo's top-ranked proposal is now prototyped: per-page collision repair shifts later links to ladder variants when their hash colors sit under a ΔE00 floor (default 12, toggle in settings) — reading view and Live Preview, display-only variants, base colors still canonical. Exhausted ladders fall back to a deterministic O(1) round-robin over [base, ...ladder] (~45 ms on a 1000-target collision-dense page). Known limitation: Live Preview repairs only the visible viewport, so shades can flip while scrolling very collision-dense pages; reading view always repairs the whole page. Palette expansion and Palettailor-style proximity weighting are not implemented.
+- Per-page collision repair is in place: links whose hash color sits under the ΔE00 floor (default 12, toggle in settings) shift to ladder variants of their base in document order; display-only variants, base colors canonical, deterministic O(1) round-robin when a ladder exhausts (~45 ms on a 1000-target collision-dense page). Known limitation: Live Preview repairs only the visible viewport; reading view always repairs the whole page. Palette expansion and Palettailor-style proximity weighting are not implemented.
+- New "Indicators" feature sits on branch `feat/link-gender-indicators` (11 commits pushed, not yet merged to master): emoji gender glyphs render before wiki-links whose target basename matches configured prefixes (default `Char - `), default ❀ female / ⚔ male with presets, custom characters, and a kanji 女/男 option; gender comes from the target file's `gender` frontmatter or Dataview inline field; unknown/unmatched links render nothing.
+- Implementation: `src/indicators.ts` (pure core — prefix classifier, gender normalizer, carrier selection, revision memo) and `src/indicators-adapter.ts` (link→file resolution, frontmatter-first then body-regex backfill into an LRU cache, generation-guarded invalidation, ≤4-concurrent pump, CSS custom-props glyph injection, exactly one marker span per link). The editor rebuild predicate includes an indicator-revision term; settings gained an "Indicators" group. 158/158 tests pass, code reviewed twice (9 issues fixed), builds deployed to both vaults. Still not merged to master and not visually QA'd in Obsidian.
 
 ## Log
+
+### 2026-12-05 — Feature: gender-glyph link indicators
+
+New "Indicators" feature on branch `feat/link-gender-indicators` (11 commits pushed to origin): links resolving to files whose basename matches configured prefixes (default `Char - `) get a glyph before them — default ❀ female / ⚔ male, with presets, custom characters, and a kanji 女/男 option — based on the target file's `gender` frontmatter or a Dataview inline field (`gender:: Female`). New `src/indicators.ts` (pure core) and `src/indicators-adapter.ts` (link→file resolution, frontmatter-first then body-regex backfill into an LRU cache, generation-guarded invalidation, ≤4-concurrent backfill pump with rejection drain, CSS custom-props glyph injection instead of `<style>` tags); the renderers mark carrier spans, the editor rebuild predicate gained an indicator-revision term, and settings gained an "Indicators" group. Reviewed twice (9 issues found and fixed, incl. a conditional blocker on the CM6 rebuild predicate — commits 8c103db, 31666ba, 094225a); 158/158 tests pass; built and deployed to the Novel-Writing and ZettelPublish vaults. Research memos committed: `research/non-color-indicators-prep-2026-12-05.md` and `research/novel-vault-link-metadata.md`. Not yet merged to master and not visually QA'd in Obsidian.
+
+Next: merge `feat/link-gender-indicators` to master.
+
+https://discord.com/channels/1486966847810043924/1578692306117066903
 
 ### 2026-12-05 — Perf fix: deterministic round-robin replaces maximin fallback
 
