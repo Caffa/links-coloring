@@ -24,9 +24,17 @@ discord_channel: https://discord.com/channels/1486966847810043924/14974482787391
 - Working Obsidian plugin: hashes each internal link's text to a stable color from a chosen palette (Vibrant, Pastel, Dracula, Nord, Gruvbox, and more), adjusts for light/dark mode, and exposes a public API other plugins can call.
 - The color pipeline is memoized (`getTargetColorMap` is memoized behind the color revision, keeps the newest color per cleaned text) and its contracts and call cost are pinned by tests and benchmarks.
 - A Dec 5 research memo set a perceptual bar for palette design: adjacent link text should be at least ΔE00 10 apart. Two palettes fall short today — nord's worst pair measures 6.9 and perceptual_no_neon 9.3.
-- The memo's top-ranked proposal is now prototyped: per-page collision repair shifts later links to ladder variants when their hash colors sit under a ΔE00 floor (default 12, toggle in settings) — reading view and Live Preview, display-only variants, base colors still canonical. Palette expansion and Palettailor-style proximity weighting are not implemented.
+- The memo's top-ranked proposal is now prototyped: per-page collision repair shifts later links to ladder variants when their hash colors sit under a ΔE00 floor (default 12, toggle in settings) — reading view and Live Preview, display-only variants, base colors still canonical. Exhausted ladders fall back to a deterministic O(1) round-robin over [base, ...ladder] (~45 ms on a 1000-target collision-dense page). Known limitation: Live Preview repairs only the visible viewport, so shades can flip while scrolling very collision-dense pages; reading view always repairs the whole page. Palette expansion and Palettailor-style proximity weighting are not implemented.
 
 ## Log
+
+### 2026-12-05 — Perf fix: deterministic round-robin replaces maximin fallback
+
+Replaced the maximin scan in the exhausted-ladder branch of `repairPageColors` with a deterministic O(1) round-robin over [base, ...ladder], indexed by a per-base counter of earlier exhausted assignments (repeats only after a full cycle). On a 1000-target collision-dense page this dropped whole-container repair from ~2 s to ~45 ms. New tests pin determinism and cycle order, plus coverage/pool/duplicate assertions (106/106 pass). Same commit also fixed a broken `eslint.config.mts` plugin declaration (the obsidianmd override wasn't resolvable by eslint 9 at HEAD before this) and added a known-limitation line to README Notes: Live Preview repairs only the visible viewport, so shades can flip while scrolling very collision-dense pages; reading view always repairs the whole page. Commit 39e7839. (Note: the earlier prototype entry's "maximin fallback" wording described the original design, superseded here.)
+
+Next: runtime-test the two renderers against a real vault page, consider patching nord and perceptual_no_neon to clear the ΔE00 10 floor.
+
+https://discord.com/channels/1486966847810043924/1578663097672007831
 
 ### 2026-12-05 — Prototype: per-page collision repair shipped
 
