@@ -432,6 +432,12 @@ export interface LinkColorSettings {
 	lightSaturationMax: number;
 	lightLightnessMin: number;
 	lightLightnessMax: number;
+	// --- Per-page collision repair ---
+	// When two different link targets on one page get colors too close to
+	// tell apart (CIEDE2000 ΔE00 under repairDeltaEThreshold), the later
+	// link is shifted to a nearby variant of its base color for that page.
+	pageCollisionRepair: boolean;
+	repairDeltaEThreshold: number;
 }
 
 export const DEFAULT_SETTINGS: LinkColorSettings = {
@@ -451,4 +457,7 @@ export const DEFAULT_SETTINGS: LinkColorSettings = {
 	lightSaturationMax: 90,
 	lightLightnessMin: 35,
 	lightLightnessMax: 45,
+	// Per-page collision repair
+	pageCollisionRepair: true,
+	repairDeltaEThreshold: 12,
 };

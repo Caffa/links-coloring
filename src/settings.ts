@@ -8,6 +8,7 @@ import {
 	PALETTES,
 	type HashMode,
 } from "./settings-data";
+import { MAX_REPAIR_THRESHOLD, MIN_REPAIR_THRESHOLD } from "./page-repair";
 
 export {
 	PALETTES,
@@ -177,6 +178,36 @@ export class LinkColorSettingTab extends PluginSettingTab {
 						this.plugin.settings.autoRerollThreshold = value;
 						await this.plugin.saveSettings();
 						this.updateCollisionStatus(collisionStatusEl);
+					}),
+			);
+
+		new Setting(containerEl)
+			.setName("Repair collisions between links on the same page")
+			.setDesc(
+				"If two different links on one page get colors too close to tell apart, the later link shifts to a nearby shade so both stay distinct.",
+			)
+			.addToggle((toggle) =>
+				toggle
+					.setValue(this.plugin.settings.pageCollisionRepair)
+					.onChange(async (value) => {
+						this.plugin.settings.pageCollisionRepair = value;
+						await this.plugin.saveSettings();
+					}),
+			);
+
+		new Setting(containerEl)
+			.setName("Collision distinctness floor (ΔE00)")
+			.setDesc(
+				"How different two link colors on one page must look (CIEDE2000). Higher is easier to tell apart but shifts more colors.",
+			)
+			.addSlider((slider) =>
+				slider
+					.setLimits(MIN_REPAIR_THRESHOLD, MAX_REPAIR_THRESHOLD, 1)
+					.setValue(this.plugin.settings.repairDeltaEThreshold)
+					.setDynamicTooltip()
+					.onChange(async (value) => {
+						this.plugin.settings.repairDeltaEThreshold = value;
+						await this.plugin.saveSettings();
 					}),
 			);
 

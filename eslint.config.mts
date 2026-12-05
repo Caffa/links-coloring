@@ -22,6 +22,16 @@ export default tseslint.config(
 		},
 	},
 	...obsidianmd.configs.recommended,
+	{
+		// Allow the technical metric names used in settings UI text
+		// (src/settings.ts collision-repair toggle/slider).
+		rules: {
+			"obsidianmd/ui/sentence-case": [
+				"error",
+				{ acronyms: ["E00", "CIEDE2000"] },
+			],
+		},
+	},
 	globalIgnores([
 		"node_modules",
 		"dist",
