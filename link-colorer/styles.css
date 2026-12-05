@@ -363,12 +363,21 @@ a.cm-underline:has(+ .consistent-link-alias) {
 /* ===== Gender indicator markers ===== */
 /* The decoration pipeline adds .lc-ind-f / .lc-ind-m classes to the same
  * mark spans and <a> elements that carry .consistent-link-* colors. The
- * glyph CHARACTER comes from the plugin-managed
- * <style id="link-colorer-indicator-glyphs"> tag (updated on settings
- * change); this file only defines geometry. No color is ever set here —
+ * glyph CHARACTER comes from CSS custom properties on <body>
+ * (--lc-ind-f / --lc-ind-m, quoted content strings maintained by the
+ * plugin); this file only defines geometry. No color is ever set here —
  * the marker inherits the link's color (currentColor semantics), so it
- * works with every palette and theme. Disabled feature / empty glyph field
- * ⇒ the managed tag emits nothing ⇒ content is not set ⇒ no marker box. */
+ * works with every palette and theme. Absent properties (disabled feature,
+ * empty glyph field, or a DOM-less environment) fall back to `none` —
+ * no glyph box renders at all. */
+.lc-ind-f::before {
+    content: var(--lc-ind-f, none);
+}
+
+.lc-ind-m::before {
+    content: var(--lc-ind-m, none);
+}
+
 .lc-ind-f::before,
 .lc-ind-m::before {
     font-size: 0.55em;
