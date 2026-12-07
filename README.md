@@ -15,6 +15,7 @@ I use this for fiction writing since each character is a different link (I use v
 - **Ignore prefixes:** Option to ignore organizing bits. If enabled, `[[Char - Charlus Potter]]` gets the same color as `[[Charlus Potter]]`.
 - **Color themes:** Pick from Dracula, Solarized, Nord, Gruvbox, Synthwave, One Dark, and more.
 - **Works with light and dark mode:** Colors automatically adjust so they're easy to read.
+- **Gender indicators:** A small glyph (default ❀ female / ⚔ male, configurable in settings) shown before internal links whose target note matches configured filename prefixes and has a gender field; it inherits the link's colour.
 
 ## Setup
 
@@ -45,7 +46,7 @@ By default the gender glyph is see-through: it shows whatever shows behind it. T
 body { --lc-ind-bg: color-mix(in hsl, var(--background-primary-alt) 84%, rgb(var(--mono-rgb-100))); }
 ```
 
-This applies in Live Preview / Source mode only; in Reading view the glyph stays transparent because Dynamic Highlights paints nothing there. One background color applies to all glyphs — per-rule colors cannot be distinguished.
+This applies in Live Preview / Source mode only; in Reading view the glyph stays transparent because Dynamic Highlights paints nothing there. One background color applies to all glyphs — per-rule colors cannot be distinguished. The example's `color-mix(...)` needs a recent Obsidian/Chromium (111+); if unsupported, the declaration is ignored and the glyph simply stays transparent (benign fallback).
 
 ## Public API for other plugins
 
