@@ -126,6 +126,22 @@ function clearDocument() {
 	delete global.document;
 }
 
+/**
+ * EditorView stub with the minimal state buildDecorations needs for its
+ * repair cache (doc length + text for the target scan) and the state read
+ * by IndicatorAdapter.sourcePathFromView (a field() stub); visibleRanges
+ * stay empty so no syntax tree is required.
+ */
+function makeFakeView(docText = ""): EditorView {
+	return {
+		visibleRanges: [],
+		state: {
+			doc: { length: docText.length, toString: () => docText },
+			field: () => undefined,
+		},
+	} as unknown as EditorView;
+}
+
 describe("plugin color primitive API", () => {
 	beforeEach(() => {
 		textColorMap.clear();
@@ -394,7 +410,7 @@ describe("plugin color primitive API", () => {
 		// The view instance already exists when the setting flips (an open
 		// editor); its constructor build painted with the old mode.
 		const ViewClass = createLinkColorViewClass(plugin, false);
-		const fakeView = { visibleRanges: [] } as unknown as EditorView;
+		const fakeView = makeFakeView();
 		const view = new ViewClass(fakeView);
 		const fakeState = { field: () => undefined } as unknown as EditorState;
 
@@ -424,7 +440,7 @@ describe("plugin color primitive API", () => {
 	it("view update rebuilds when the indicator revision bump lands (async backfill path)", async () => {
 		const { plugin } = await makeLoadedPlugin();
 		const ViewClass = createLinkColorViewClass(plugin, false);
-		const fakeView = { visibleRanges: [] } as unknown as EditorView;
+		const fakeView = makeFakeView();
 		const view = new ViewClass(fakeView); // constructor build syncs the tracking
 		const adapter = plugin.indicatorAdapter!;
 		// sourcePathFromView is consulted exactly once per buildDecorations —
@@ -458,7 +474,7 @@ describe("plugin color primitive API", () => {
 	it("repaints every live view instance after a reroll changes the seed", async () => {
 		const { plugin } = await makeLoadedPlugin();
 		const ViewClass = createLinkColorViewClass(plugin, false);
-		const fakeView = { visibleRanges: [] } as unknown as EditorView;
+		const fakeView = makeFakeView();
 		const fakeState = { field: () => undefined } as unknown as EditorState;
 		const view1 = new ViewClass(fakeView);
 		const view2 = new ViewClass(fakeView);
@@ -495,7 +511,7 @@ describe("plugin color primitive API", () => {
 	it("resetColorState forces one rebuild per live view even without a seed change", async () => {
 		const { plugin } = await makeLoadedPlugin();
 		const ViewClass = createLinkColorViewClass(plugin, false);
-		const fakeView = { visibleRanges: [] } as unknown as EditorView;
+		const fakeView = makeFakeView();
 		const fakeState = { field: () => undefined } as unknown as EditorState;
 		const view1 = new ViewClass(fakeView);
 		const view2 = new ViewClass(fakeView);
@@ -531,7 +547,7 @@ describe("plugin color primitive API", () => {
 		expect(plugin.getTargetColorMap().size).toBe(1);
 
 		const ViewClass = createLinkColorViewClass(plugin, false);
-		const fakeView = { visibleRanges: [] } as unknown as EditorView;
+		const fakeView = makeFakeView();
 		const fakeState = { field: () => undefined } as unknown as EditorState;
 		const view1 = new ViewClass(fakeView);
 		const view2 = new ViewClass(fakeView);

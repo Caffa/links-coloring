@@ -7,11 +7,21 @@
  * and the far pair #88C0D0 / #BF616A (ΔE00 ≈ 48.6).
  */
 import { beforeEach, describe, expect, it } from "vitest";
-import { type Lab, deltaE2000, srgbHexToCielab } from "../src/color-distance";
+import {
+	type Lab,
+	contrastRatio,
+	deltaE2000,
+	parseHexRgb,
+	srgbHexToCielab,
+} from "../src/color-distance";
+import { rgbToHsl } from "../src/color-utils";
 import {
 	buildVariantLadder,
+	ensureContrast,
+	MIN_CONTRAST_RATIO,
 	repairPageColors,
 	resetPageRepairState,
+	THEME_BACKGROUNDS,
 } from "../src/page-repair";
 
 const NEAR_A = "#88C0D0"; // first link keeping its base
@@ -120,8 +130,9 @@ describe("repairPageColors", () => {
 	});
 
 	it("(f) ladder exhaust: every target still gets a color and duplicates only follow exhaustion", () => {
-		// #e18da7's ladder spacing stays ≥ 4, so threshold 6 (floor 4) is the
-		// calibrated stress case for this fixture (see ladder spacing below).
+		// Retuned ladder (±28° hue / ±5 L* rungs): this fixture's variant spacing
+		// floor is ≈ 3.8, so threshold 6 (floor 3) is the calibrated stress case
+		// (see ladder spacing below).
 		resetPageRepairState();
 		const base = "#e18da7";
 		const threshold = 6;
@@ -147,8 +158,8 @@ describe("repairPageColors", () => {
 		// Pinned invariant: a repeated color is only ever issued to a target
 		// whose ladder is exhausted — no ladder variant cleared the floor
 		// against the colors assigned before it. The measured pairwise floor
-		// for this fixture is ≈ 4.16 (ladder spacing ≥ 4), so distinct colors
-		// still respect (threshold - 2).
+		// for this fixture is ≈ 3.8 (variant spacing with the retuned ladder),
+		// so distinct colors still respect (threshold - 3).
 		let minPair = Infinity;
 		for (let i = 0; i < assignedColors.length; i++) {
 			for (let j = i + 1; j < assignedColors.length; j++) {
@@ -159,7 +170,7 @@ describe("repairPageColors", () => {
 				if (d < minPair) minPair = d;
 			}
 		}
-		expect(minPair).toBeGreaterThanOrEqual(threshold - 2);
+		expect(minPair).toBeGreaterThanOrEqual(threshold - 3);
 
 		const assignedLabs: Lab[] = [];
 		const seen = new Set<string>();
@@ -228,3 +239,159 @@ describe("repairPageColors", () => {
 		expect(high.get("Clara")).toBe(FAR);
 	});
 });
+
+/** Local hex→HSL helper for hue/saturation-preservation assertions. */
+function srgbHexToHsl(hex: string): { h: number; s: number; l: number } {
+	const [r, g, b] = parseHexRgb(hex);
+	return rgbToHsl(r, g, b);
+}
+
+describe("ensureContrast", () => {
+	beforeEach(() => resetPageRepairState());
+
+	it("lifts a too-dark color to ≥4.5:1 on the dark background, hue/saturation preserved", () => {
+		const dark = THEME_BACKGROUNDS.dark;
+		// Premise: the fanned saturated blue slot is the user's complaint —
+		// ≈2.5:1 on the stock dark background.
+		expect(contrastRatio("#3d3df5", dark)).toBeLessThan(MIN_CONTRAST_RATIO);
+
+		const fixed = ensureContrast("#3d3df5", dark);
+		expect(contrastRatio(fixed, dark)).toBeGreaterThanOrEqual(MIN_CONTRAST_RATIO);
+
+		const hslIn = srgbHexToHsl("#3d3df5");
+		const hslOut = srgbHexToHsl(fixed);
+		expect(Math.abs(hslIn.h - hslOut.h)).toBeLessThanOrEqual(1);
+		expect(Math.abs(hslIn.s - hslOut.s)).toBeLessThanOrEqual(1.5);
+		// Only lightness moved, and within the 0.15 (0..1 L) cap.
+		expect(hslOut.l).toBeGreaterThan(hslIn.l);
+		expect(hslOut.l - hslIn.l).toBeLessThanOrEqual(15 + 1e-9);
+	});
+
+	it("darkens a too-light color to ≥4.5:1 on the light background", () => {
+		const light = THEME_BACKGROUNDS.light;
+		// Premise: #d08080 is illegible white-on-white territory (≈3:1).
+		expect(contrastRatio("#d08080", light)).toBeLessThan(MIN_CONTRAST_RATIO);
+
+		const fixed = ensureContrast("#d08080", light);
+		expect(contrastRatio(fixed, light)).toBeGreaterThanOrEqual(MIN_CONTRAST_RATIO);
+
+		const hslIn = srgbHexToHsl("#d08080");
+		const hslOut = srgbHexToHsl(fixed);
+		expect(Math.abs(hslIn.h - hslOut.h)).toBeLessThanOrEqual(1);
+		expect(Math.abs(hslIn.s - hslOut.s)).toBeLessThanOrEqual(1.5);
+		expect(hslOut.l).toBeLessThan(hslIn.l);
+		expect(hslIn.l - hslOut.l).toBeLessThanOrEqual(15 + 1e-9);
+	});
+
+	it("returns an already-passing color byte-identical", () => {
+		expect(ensureContrast("#88c0d0", THEME_BACKGROUNDS.dark)).toBe("#88c0d0");
+		expect(ensureContrast("#88c0d0", "#000000")).toBe("#88c0d0");
+		expect(ensureContrast("#1e1e1e", THEME_BACKGROUNDS.light)).toBe("#1e1e1e");
+	});
+
+	it("returns the best attempt when the adjustment cap is hit", () => {
+		// Saturated yellow cannot reach 4.5:1 vs white within the lightness cap;
+		// the helper must still return its most-shifted attempt.
+		const before = contrastRatio("#f5f53d", THEME_BACKGROUNDS.light);
+		const capped = ensureContrast("#f5f53d", THEME_BACKGROUNDS.light);
+		expect(contrastRatio(capped, THEME_BACKGROUNDS.light)).toBeGreaterThan(before);
+		expect(contrastRatio(capped, THEME_BACKGROUNDS.light)).toBeLessThan(MIN_CONTRAST_RATIO);
+	});
+});
+
+describe("repairPageColors with conformBase (WCAG base conform)", () => {
+	beforeEach(() => resetPageRepairState());
+
+	const DARK_SLOT_BASES: Record<string, string> = {
+		Alice: "#88c0d0", // already legible on dark (≈8.3:1) — must pass through
+		Bella: "#bf616a", // ≈4.07:1 on dark — the failing slot
+		Clara: "#3d3df5", // ≈2.53:1 on dark — badly failing slot
+	};
+
+	it("every returned color clears 4.5:1 vs the theme background, repair enabled and disabled", () => {
+		const dark = THEME_BACKGROUNDS.dark;
+		const base = (target: string) => DARK_SLOT_BASES[target] ?? NEAR_A;
+		for (const enabled of [true, false]) {
+			const map = repairPageColors(["Alice", "Bella", "Clara"], base, {
+				enabled,
+				threshold: 12,
+				conformBase: (hex) => ensureContrast(hex, dark),
+			});
+			expect(map.size).toBe(3);
+			for (const color of map.values()) {
+				expect(contrastRatio(color, dark)).toBeGreaterThanOrEqual(MIN_CONTRAST_RATIO);
+			}
+			// The conform really rewrote the failing slots — not a vacuous pass.
+			expect(map.get("Bella")).not.toBe("#bf616a");
+			expect(map.get("Clara")).not.toBe("#3d3df5");
+			// The passing slot keeps its base color (conform is a no-op there).
+			expect(map.get("Alice")).toBe("#88c0d0");
+		}
+	});
+
+	it("meetsContrast gate: rungs 1–2 rejected, rung 3 accepted ⇒ rung 3 chosen", () => {
+		// Threshold 10: the NEAR_A/NEAR_B bases sit ΔE00 ≈ 6.9 apart, so Bella's
+		// base fails the floor and the ladder walk engages.
+		const threshold = 10;
+		const ladder = buildVariantLadder(NEAR_B);
+		const clearing = ladder.filter(
+			(hex) => deltaE2000(srgbHexToCielab(hex), srgbHexToCielab(NEAR_A)) >= threshold,
+		);
+		expect(clearing.length).toBeGreaterThanOrEqual(3);
+
+		// Premise: without any gate the pick is the first floor-clearing rung.
+		const noGate = repairPageColors(["Alice", "Bella"], fixtureBase, {
+			enabled: true,
+			threshold,
+		});
+		expect(noGate.get("Bella")).toBe(clearing[0]);
+
+		// Reject the first two floor-clearing rungs ("rungs 1–2"); the walk
+		// must advance to the third ("rung 3"), not degrade or drift.
+		const rejected = new Set(clearing.slice(0, 2));
+		const gated = repairPageColors(["Alice", "Bella"], fixtureBase, {
+			enabled: true,
+			threshold,
+			meetsContrast: (hex) => !rejected.has(hex),
+		});
+		expect(gated.get("Bella")).toBe(clearing[2]);
+	});
+
+	it("meetsContrast gate rejecting EVERY rung degrades to the first floor-clearing entry", () => {
+		const threshold = 10;
+		const gated = repairPageColors(["Alice", "Bella"], fixtureBase, {
+			enabled: true,
+			threshold,
+			meetsContrast: () => false,
+		});
+		const firstClearing = buildVariantLadder(NEAR_B).find(
+			(hex) => deltaE2000(srgbHexToCielab(hex), srgbHexToCielab(NEAR_A)) >= threshold,
+		);
+		expect(gated.get("Bella")).toBe(firstClearing);
+	});
+
+	it("4.5:1 gate + conformBase does not systematically reject whole ladders", () => {
+		const dark = THEME_BACKGROUNDS.dark;
+		const gate = (hex: string) => contrastRatio(hex, dark) >= MIN_CONTRAST_RATIO;
+		// Same-base pairs force the variant ladder into play; every issued
+		// color must still pass the gate — i.e. the gate found passing rungs
+		// instead of degrading past it (bases span nord dark's palette).
+		const bases = ["#88c0d0", "#bf616a", "#a3be8c", "#b48ead", "#8fbcbb"];
+		for (const base of bases) {
+			const map = repairPageColors(["P1", "P2"], () => base, {
+				enabled: true,
+				threshold: 6,
+				meetsContrast: gate,
+				conformBase: (hex) => ensureContrast(hex, dark),
+			});
+			for (const color of map.values()) {
+				expect(gate(color)).toBe(true);
+			}
+			// The second same-base target really moved off the shared base —
+			// the ladder (not the base) supplied its color.
+			expect(map.get("P2")).not.toBe(map.get("P1"));
+		}
+	});
+});
+
+
