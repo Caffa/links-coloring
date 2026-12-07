@@ -114,7 +114,7 @@ app.workspace.on('css-change', () => refreshColors());
 
 It ignores embeds (the `![[link]]` format).
 
-- Known limitation: Live Preview repairs collisions only in the visible viewport, so on very collision-dense pages a link's shade can flip while you scroll; reading view always repairs the whole page.
+- Colors are repaired against every unique target on the page, cached per view, so shades stay stable while you scroll; typed or removed links re-repair automatically.
 - Mobile: plugin enablement is per-device. If you sync or reinstall the plugin on another device (e.g. a phone), it starts disabled there — until you enable it in **Settings > Community plugins**, you won't see any link colors at all.
 - As of v2.1.1, rerolling or shuffling colors repaints every open pane immediately (all Live Preview views, popout windows, and mobile), so colors apply without needing to interact with each view.
 
