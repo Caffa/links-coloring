@@ -15,7 +15,7 @@ Regenerate an icon with: ./scripts/generate-blueprint-icons.sh --slug <slug> --f
 title: Links Coloring
 one_liner: An Obsidian plugin that colors internal links consistently by hashing the link text, so each link always shows the same distinguishable color.
 status: active
-updated: 2026-12-05
+updated: 2026-12-07
 discord_channel: https://discord.com/channels/1486966847810043924/1497448278739124305
 ---
 
@@ -24,10 +24,18 @@ discord_channel: https://discord.com/channels/1486966847810043924/14974482787391
 - Working Obsidian plugin: hashes each internal link's text to a stable color from a chosen palette (Vibrant, Pastel, Dracula, Nord, Gruvbox, and more), adjusts for light/dark mode, and exposes a public API other plugins can call. The pipeline is memoized behind the color revision, and its contracts and call cost are pinned by tests and benchmarks.
 - A Dec 5 research memo set a perceptual bar for palette design: adjacent link text should be at least ΔE00 10 apart. Two palettes fall short today — nord's worst pair measures 6.9 and perceptual_no_neon 9.3.
 - Per-page collision repair is in place: links whose hash color sits under the ΔE00 floor (default 12, toggle in settings) shift to ladder variants of their base in document order; display-only variants, base colors canonical, deterministic O(1) round-robin when a ladder exhausts (~45 ms on a 1000-target collision-dense page). Known limitation: Live Preview repairs only the visible viewport; reading view always repairs the whole page. Palette expansion and Palettailor-style proximity weighting are not implemented.
-- New "Indicators" feature sits on branch `feat/link-gender-indicators` (11 commits pushed, not yet merged to master): emoji gender glyphs render before wiki-links whose target basename matches configured prefixes (default `Char - `), default ❀ female / ⚔ male with presets, custom characters, and a kanji 女/男 option; gender comes from the target file's `gender` frontmatter or Dataview inline field; unknown/unmatched links render nothing.
-- Implementation: `src/indicators.ts` (pure core — prefix classifier, gender normalizer, carrier selection, revision memo) and `src/indicators-adapter.ts` (link→file resolution, frontmatter-first then body-regex backfill into an LRU cache, generation-guarded invalidation, ≤4-concurrent pump, CSS custom-props glyph injection, exactly one marker span per link). The editor rebuild predicate includes an indicator-revision term; settings gained an "Indicators" group. 158/158 tests pass, code reviewed twice (9 issues fixed), builds deployed to both vaults. Still not merged to master and not visually QA'd in Obsidian.
+- New "Indicators" feature sits on branch `feat/link-gender-indicators` (15 commits pushed, not yet merged to master): emoji gender glyphs render before wiki-links whose target basename matches configured prefixes (default `Char - `), default ❀ female / ⚔ male with presets, custom characters, and a kanji 女/男 option; gender comes from the target file's `gender` frontmatter or Dataview inline field; unknown/unmatched links render nothing.
+- Implementation: `src/indicators.ts` (pure core) and `src/indicators-adapter.ts` (link→file resolution, frontmatter-first then body-regex backfill into an LRU cache, generation-guarded invalidation, ≤4-concurrent pump, CSS custom-props glyph injection). A Dec 7 fix made color rerolls repaint every Live Preview view and popouts (per-view paint tracking replaced module-level sentinels) and stopped gender markers going stale in background tabs; version is now 2.1.1; 162/162 tests pass, deployed to both vaults, still not merged to master. Known risk: Obsidian Sync excludes `.obsidian/plugins` by default, so a phone may run a stale pre-October build that shows no link colors.
 
 ## Log
+
+### 2026-12-07 — Fix: reroll now repaints every Live Preview view
+
+Diagnosed the user-reported reroll bug: shuffling colors repainted only the first Live Preview pane while other panes stayed stale until a keypress — root cause was module-level "last painted" sentinels consumed by the first CodeMirror view's `update()` after an empty `dispatch({})`. Commit 97d6e1b replaced them with per-view-instance paint tracking, bumped `colorResetGeneration` in `resetColorState` so "Reset color cache" still repaints everything, removed the mobile dispatch skip, and switched `iterateRootLeaves` → `iterateAllLeaves` so popouts repaint too; gender-indicator markers no longer go stale in background tabs. Same session: split the `styles.css` `:has()` rule so pre-15.4 WebKit engines keep the mobile inherit fix (dbee79d), bumped the version to 2.1.1 to help diagnose stale mobile builds (89c879c), added 4 regression tests (162/162 pass, lint unchanged), and deployed via `sendToNovelVault.sh`. Known remaining risk, documented but not fixed: Obsidian Sync excludes `.obsidian/plugins` by default, so a phone may still run a stale pre-October build with no link colors at all; a hidden mobile-diagnostics command was considered and deferred.
+
+Next: merge `feat/link-gender-indicators` to master; decide on the mobile-diagnostics command.
+
+https://discord.com/channels/1486966847810043924/1579329787254669434
 
 ### 2026-12-05 — Feature: gender-glyph link indicators
 
