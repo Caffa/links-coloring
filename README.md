@@ -10,6 +10,7 @@ I use this for fiction writing since each character is a different link (I use v
 
 - **Consistent colors:** `[[Obsidian]]` will always be the same specific shade of purple, no matter where it appears.
 - **Live preview:** Colors show up instantly as you type.
+- **Mobile:** Works on mobile, in both Live Preview and reading mode.
 - **Smart links:** In `[[Apple|Fruit]]`, the word "Fruit" gets colored based on "Apple" so the concept looks the same.
 - **Ignore prefixes:** Option to ignore organizing bits. If enabled, `[[Char - Charlus Potter]]` gets the same color as `[[Charlus Potter]]`.
 - **Color themes:** Pick from Dracula, Solarized, Nord, Gruvbox, Synthwave, One Dark, and more.
@@ -103,6 +104,8 @@ app.workspace.on('css-change', () => refreshColors());
 It ignores embeds (the `![[link]]` format).
 
 - Known limitation: Live Preview repairs collisions only in the visible viewport, so on very collision-dense pages a link's shade can flip while you scroll; reading view always repairs the whole page.
+- Mobile: plugin enablement is per-device. If you sync or reinstall the plugin on another device (e.g. a phone), it starts disabled there — until you enable it in **Settings > Community plugins**, you won't see any link colors at all.
+- As of v2.1.1, rerolling or shuffling colors repaints every open pane immediately (all Live Preview views, popout windows, and mobile), so colors apply without needing to interact with each view.
 
 ## Installation
 
