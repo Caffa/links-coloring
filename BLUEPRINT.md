@@ -25,9 +25,17 @@ discord_channel: https://discord.com/channels/1486966847810043924/14974482787391
 - A Dec 5 research memo set a perceptual bar for palette design: adjacent link text should be at least ΔE00 10 apart. Two palettes fall short today — nord's worst pair measures 6.9 and perceptual_no_neon 9.3.
 - Per-page collision repair is in place: links whose hash color sits under the ΔE00 floor (default 12, toggle in settings) shift to ladder variants of their base in document order; display-only variants, base colors canonical, deterministic O(1) round-robin when a ladder exhausts (~45 ms on a 1000-target collision-dense page). Known limitation: Live Preview repairs only the visible viewport; reading view always repairs the whole page. Palette expansion and Palettailor-style proximity weighting are not implemented.
 - New "Indicators" feature sits on branch `feat/link-gender-indicators` (15 commits pushed, not yet merged to master): emoji gender glyphs render before wiki-links whose target basename matches configured prefixes (default `Char - `), default ❀ female / ⚔ male with presets, custom characters, and a kanji 女/男 option; gender comes from the target file's `gender` frontmatter or Dataview inline field; unknown/unmatched links render nothing.
-- Implementation: `src/indicators.ts` (pure core) and `src/indicators-adapter.ts` (link→file resolution, frontmatter-first then body-regex backfill into an LRU cache, generation-guarded invalidation, ≤4-concurrent pump, CSS custom-props glyph injection). A Dec 7 fix made color rerolls repaint every Live Preview view and popouts (per-view paint tracking replaced module-level sentinels) and stopped gender markers going stale in background tabs; version is now 2.1.1; 162/162 tests pass, deployed to both vaults, still not merged to master. Known risk: Obsidian Sync excludes `.obsidian/plugins` by default, so a phone may run a stale pre-October build that shows no link colors.
+- Implementation: `src/indicators.ts` (pure core) and `src/indicators-adapter.ts` (link→file resolution, frontmatter-first then body-regex backfill into an LRU cache, generation-guarded invalidation, ≤4-concurrent pump, CSS custom-props glyph injection). A Dec 7 fix made color rerolls repaint every Live Preview view and popouts (per-view paint tracking replaced module-level sentinels) and stopped gender markers going stale in background tabs; version is now 2.1.1; 162/162 tests pass, deployed to both vaults, still not merged to master. Mobile link coloring is confirmed working on-device (Live Preview and reading mode). Support note, not a risk: Obsidian community-plugin enablement is per-device, so a freshly synced plugin arrives disabled on a new device until enabled in Settings → Community plugins (documented in README, commit 58e78aa).
 
 ## Log
+
+### 2026-12-07 — Mobile confirmed working; README documents per-device enablement
+
+The user verified on-device that mobile link coloring works in both Live Preview and reading mode — the earlier "stale mobile build" worry was not the cause. The actual explanation: Obsidian community-plugin enablement is per-device, so the synced plugin had arrived disabled on the phone; enabling it in Settings → Community plugins fixed it. README updated (commit 58e78aa): a Mobile bullet under Features, plus a Note covering the per-device enablement gotcha and v2.1.1's instant repaint behavior. Net result: this branch's mobile fixes (dispatch on mobile + the `:has()` CSS split) plus per-device enablement mean mobile is fully working.
+
+Next: merge `feat/link-gender-indicators` to master.
+
+https://discord.com/channels/1486966847810043924/1579329787254669434
 
 ### 2026-12-07 — Fix: reroll now repaints every Live Preview view
 
