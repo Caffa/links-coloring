@@ -17,10 +17,13 @@
 import {
 	type Lab,
 	cielabToSrgbHex,
+	contrastRatio,
 	deltaE2000,
+	parseHexRgb,
 	resetColorDistances,
 	srgbHexToCielab,
 } from "./color-distance";
+import { hslToRgb, rgbToHex, rgbToHsl } from "./color-utils";
 import { LRUCache } from "./lru-cache";
 
 /** Clamp range for the ΔE00 repair threshold (settings validation happens here too). */
@@ -32,6 +35,21 @@ export interface RepairOptions {
 	threshold: number;
 	/** When false, every target renders its base color unchanged. */
 	enabled: boolean;
+	/**
+	 * Optional legibility gate for repair variants (not the base colors):
+	 * a candidate must satisfy this — e.g. WCAG contrast against the note
+	 * background — in addition to clearing the ΔE00 floor. When every
+	 * floor-clearing candidate is rejected, selection degrades gracefully
+	 * back to the best floor-clearing candidate (contrast unchecked).
+	 */
+	meetsContrast?: (hex: string) => boolean;
+	/**
+	 * Optional legibility conform applied to every target's BASE color before
+	 * the distinctness walk (and to base colors on the disabled fast path, so
+	 * it also covers painting without repair). Contrast-only fixing; the walk
+	 * then treats the conformed color as the page's base.
+	 */
+	conformBase?: (hex: string) => string;
 }
 
 // Variant ladders per base hex; cleared together with the Lab conversion cache.
@@ -43,11 +61,74 @@ export function resetPageRepairState(): void {
 	ladderCache.clear();
 }
 
+/**
+ * WCAG minimum contrast for repaired link colors against the note background
+ * (AA for normal text; the note background is sampled per theme below).
+ */
+export const MIN_CONTRAST_RATIO = 4.5;
+
+/**
+ * Fallback note backgrounds used by the contrast gate (Obsidian defaults).
+ * The plugin only ever reads the binary body theme class, so exact background
+ * sampling is out of reach; these are the stock dark/light values.
+ */
+export const THEME_BACKGROUNDS = { dark: "#1e1e1e", light: "#ffffff" } as const;
+
+// Search grid for ensureContrast: fixed lightness steps (HSL 0..100 scale,
+// the space the variant code in color-utils works in), capped at 0.15 on the
+// 0..1 scale so legibility fixing never repaints a link wholesale.
+const CONTRAST_FIX_LIGHTNESS_STEP = 2;
+const MAX_CONTRAST_LIGHTNESS_SHIFT = 15;
+
+/**
+ * WCAG legibility conform: return `hex` unchanged when it already meets
+ * `floor` contrast against `backgroundHex`; otherwise step its HSL lightness
+ * toward light (dark background) or dark (light background) — hue and
+ * saturation untouched, HSL conversions always land in gamut — until the
+ * floor is met. When MAX_CONTRAST_LIGHTNESS_SHIFT is exhausted first, return
+ * the best (most-shifted) attempt. Pure.
+ */
+export function ensureContrast(
+	hex: string,
+	backgroundHex: string,
+	floor: number = MIN_CONTRAST_RATIO,
+): string {
+	if (contrastRatio(hex, backgroundHex) >= floor) return hex;
+
+	const hsl = rgbToHsl(...parseHexRgb(hex));
+	const candidate = (shift: number): string => {
+		const out = hslToRgb(
+			hsl.h,
+			hsl.s,
+			Math.max(0, Math.min(100, hsl.l + shift)),
+		);
+		return rgbToHex(out.r, out.g, out.b);
+	};
+
+	// Follow the direction with the larger first-step contrast gain so that
+	// both themes are covered deterministically (no luminance thresholds).
+	const startShift =
+		contrastRatio(candidate(CONTRAST_FIX_LIGHTNESS_STEP), backgroundHex) >=
+		contrastRatio(candidate(-CONTRAST_FIX_LIGHTNESS_STEP), backgroundHex)
+			? CONTRAST_FIX_LIGHTNESS_STEP
+			: -CONTRAST_FIX_LIGHTNESS_STEP;
+
+	const maxSteps = Math.floor(MAX_CONTRAST_LIGHTNESS_SHIFT / CONTRAST_FIX_LIGHTNESS_STEP);
+	let best = hex;
+	for (let step = 1; step <= maxSteps; step++) {
+		best = candidate(startShift * step);
+		if (contrastRatio(best, backgroundHex) >= floor) return best;
+	}
+	return best;
+}
+
 // Candidate perturbations for a base color: a*/b* (hue) rotations at fixed
 // lightness steps. Lightness deltas are Oklab-ish 0..1 steps scaled to L*
-// units (0.12 → 12 L*). Deterministic, theme-independent.
-const HUE_ROTATIONS_DEG = [-60, -48, -36, -24, -12, 0, 12, 24, 36, 48, 60];
-const LIGHTNESS_DELTAS = [-0.24, -0.12, 0.12, 0.24];
+// units (0.05 → 5 L*). Deterministic, theme-independent, and small by design:
+// variants stay recognizable as the base color (contrast, if not handled by
+// the meetsContrast gate, is no longer allowed to wander).
+const HUE_ROTATIONS_DEG = [-28, -14, 0, 14, 28];
+const LIGHTNESS_DELTAS = [-0.05, 0, 0.05];
 
 // Skip candidates whose RGB channels nearly collapse into each other (grays).
 const MIN_RGB_SPREAD = 12;
@@ -109,10 +190,15 @@ function isNearGray(hex: string): boolean {
  * Assign final display colors for one page: pure and deterministic.
  *
  * Targets are de-duplicated keeping first-occurrence order (identical targets
- * share one color and never collide with themselves). With repair enabled,
+ * share one color and never collide with themselves). Optional `conformBase`
+ * rewrites each target's base color (e.g. WCAG legibility conform) before any
+ * comparison; with repair disabled the conformed base colors are returned
+ * directly. With repair enabled,
  * targets are walked in order: a target keeps its base color when that color
  * clears the ΔE00 floor against every already-assigned color; otherwise it
- * takes the first ladder variant that clears the floor, or — when no ladder
+ * takes the first ladder variant that clears the floor and an optional
+ * contrast gate, or — when every gate-passing candidate fails the floor — the
+ * best floor-clearing variant (contrast unchecked), or — when no ladder
  * entry clears it — the next color in a deterministic round-robin over
  * [base, ...ladder] (position tracked per base in exhaustCounts), so a color
  * repeats only after the full base + ladder cycle has been used.
@@ -134,7 +220,14 @@ export function repairPageColors(
 
 	const finalColors = new Map<string, string>();
 	if (!opts.enabled) {
-		for (const target of ordered) finalColors.set(target, getBaseColor(target));
+		for (const target of ordered) {
+			// Non-repair paint path: base colors still go through the optional
+			// legibility conform so the contrast guarantee holds without repair.
+			finalColors.set(
+				target,
+				opts.conformBase ? opts.conformBase(getBaseColor(target)) : getBaseColor(target),
+			);
+		}
 		return finalColors;
 	}
 
@@ -143,7 +236,9 @@ export function repairPageColors(
 	// ladder fallback, i.e. the round-robin position into [base, ...ladder].
 	const exhaustCounts = new Map<string, number>();
 	for (const target of ordered) {
-		const base = getBaseColor(target);
+		// Conform the base BEFORE the distinctness walk: the walk, ladder
+		// selection, and round-robin all operate on the conformed color.
+		const base = opts.conformBase ? opts.conformBase(getBaseColor(target)) : getBaseColor(target);
 		const baseLab = srgbHexToCielab(base);
 		if (clearsFloor(baseLab, assignedLabs, threshold)) {
 			assignedLabs.push(baseLab);
@@ -153,9 +248,21 @@ export function repairPageColors(
 		const key = base.toLowerCase();
 		const ladder = buildVariantLadder(key);
 		const exhaustCount = exhaustCounts.get(key) ?? 0;
-		let variant = ladder.find((candidate) =>
-			clearsFloor(srgbHexToCielab(candidate), assignedLabs, threshold),
+		// First ladder entry that clears the ΔE00 floor AND the optional
+		// contrast gate; when contrast rejects every floor-clearing entry,
+		// degrade gracefully to the best floor-clearing entry (contrast
+		// unchecked); only when nothing clears the floor fall through to the
+		// deterministic round-robin over [base, ...ladder].
+		let variant = ladder.find(
+			(candidate) =>
+				clearsFloor(srgbHexToCielab(candidate), assignedLabs, threshold) &&
+				(!opts.meetsContrast || opts.meetsContrast(candidate)),
 		);
+		if (variant === undefined) {
+			variant = ladder.find((candidate) =>
+				clearsFloor(srgbHexToCielab(candidate), assignedLabs, threshold),
+			);
+		}
 		if (variant === undefined) {
 			variant = roundRobinVariant(base, ladder, exhaustCount);
 			exhaustCounts.set(key, exhaustCount + 1);

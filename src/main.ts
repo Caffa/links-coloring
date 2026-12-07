@@ -46,9 +46,21 @@ import {
 	type VaultSizeInfo,
 } from "./performance-config";
 import { LimitedSet, debounce, perfTracker } from "./performance-config";
-import { repairPageColors, resetPageRepairState } from "./page-repair";
+import {
+	ensureContrast,
+	MIN_CONTRAST_RATIO,
+	THEME_BACKGROUNDS,
+	repairPageColors,
+	resetPageRepairState,
+} from "./page-repair";
+import { contrastRatio } from "./color-distance";
 import { IndicatorAdapter } from "./indicators-adapter";
-import { chooseIndicatorCarrier, getIndicatorRevision } from "./indicators";
+import {
+	INDICATOR_F_CLASS,
+	INDICATOR_M_CLASS,
+	chooseIndicatorCarrier,
+	getIndicatorRevision,
+} from "./indicators";
 
 // --- Reading view DOM coloring ---
 
@@ -115,13 +127,18 @@ function colorLinksInElement(
 
 	// One repair pass per page: earlier targets keep their base color, later
 	// ones shift to a variant of their base when they sit within ΔE00 of an
-	// already-assigned color.
+	// already-assigned color. Base colors and variants must both stay legible
+	// against the theme's note background: conformBase lifts/darkens every
+	// base before the walk, meetsContrast gates each repair variant.
+	const backgroundHex = THEME_BACKGROUNDS[isDarkMode ? "dark" : "light"];
 	const finalColors = repairPageColors(
 		targets,
 		(t) => getColor(t, settings, isDarkMode),
 		{
 			enabled: settings.pageCollisionRepair,
 			threshold: settings.repairDeltaEThreshold,
+			meetsContrast: (hex) => contrastRatio(hex, backgroundHex) >= MIN_CONTRAST_RATIO,
+			conformBase: (hex) => ensureContrast(hex, backgroundHex),
 		},
 	);
 
@@ -193,6 +210,16 @@ function observeLinksInContainer(
 					if (target.tagName === "A" && 
 						(target.classList.contains("internal-link") || 
 						 target.hasAttribute("data-href"))) {
+						// This plugin's own indicator-class write mutates the very
+						// "class" attribute this observer watches — ignore it so the
+						// pass does not re-trigger itself (any other token added or
+						// removed is a real renderer change and still recolors).
+						if (
+							mutation.attributeName === "class" &&
+							isPluginOnlyClassChange(mutation.oldValue ?? null, target.className)
+						) {
+							continue;
+						}
 						shouldRecolor = true;
 						break;
 					}
@@ -225,9 +252,31 @@ function observeLinksInContainer(
 		subtree: true,
 		attributes: true,
 		attributeFilter: ["data-href", "href", "class"],
+		attributeOldValue: true,
 	});
 
 	return observer;
+}
+
+/**
+ * True when an attribute mutation is this plugin's own write: the only class
+ * tokens changed are the gender-glyph marker classes (lc-ind-f/lc-ind-m).
+ * A real renderer change — any other token added or removed, or a href/data-href
+ * change — returns false (those mutations never reach here; only class is
+ * filtered this way).
+ */
+export function isPluginOnlyClassChange(
+	oldValue: string | null,
+	newValue: string,
+): boolean {
+	const changed: string[] = [];
+	const oldTokens = new Set(oldValue?.split(/\s+/).filter(Boolean) ?? []);
+	const newTokens = new Set(newValue.split(/\s+/).filter(Boolean));
+	for (const token of oldTokens) if (!newTokens.has(token)) changed.push(token);
+	for (const token of newTokens) if (!oldTokens.has(token)) changed.push(token);
+	return changed.every(
+		(token) => token === INDICATOR_F_CLASS || token === INDICATOR_M_CLASS,
+	);
 }
 
 // Track current parent folder path for folder-based re-roll
@@ -323,6 +372,63 @@ function extractLinksFromContent(content: string): string[] {
 	}
 
 	return [...new Set(links)];
+}
+
+interface LinkTargetScan {
+	/** Unique link targets in first-occurrence order (embeds skipped). */
+	targets: string[];
+	/** Absolute doc ranges of each matched `[[...]]` span (embeds skipped). */
+	positions: Array<{ from: number; to: number }>;
+}
+
+/**
+ * Regex scan of a full document for wikilinks with their `[[...]]` spans.
+ *
+ * Target semantics mirror `extractLinksFromContent` (content between
+ * `[[ ]]`, `|alias` part dropped) and empty targets are skipped like the
+ * live parse/DOM collection does. Embeds (`![[...]]`) are skipped — the `!`
+ * lives immediately before the matched `[[` — matching the syntax-tree
+ * path, which treats them as embeds rather than links.
+ */
+function scanDocumentLinkTargets(doc: string): LinkTargetScan {
+	const targets: string[] = [];
+	const positions: Array<{ from: number; to: number }> = [];
+	if (!doc) return { targets, positions };
+
+	const seen = new Set<string>();
+	const linkPattern = /\[\[([^\]]+)\]\]/g;
+	let match: RegExpExecArray | null = null;
+
+	while (true) {
+		match = linkPattern.exec(doc);
+		if (match === null) break;
+
+		if (match.index > 0 && doc[match.index - 1] === "!") continue; // embed
+
+		const linkText = match[1];
+		if (!linkText) continue;
+
+		const pipeIndex = linkText.indexOf("|");
+		const cleanLinkText =
+			pipeIndex !== -1 ? linkText.substring(0, pipeIndex) : linkText;
+		if (!cleanLinkText || seen.has(cleanLinkText)) continue;
+		seen.add(cleanLinkText);
+		targets.push(cleanLinkText);
+		positions.push({ from: match.index, to: match.index + match[0].length });
+	}
+
+	return { targets, positions };
+}
+
+/**
+ * Pure convenience wrapper around the full-document wikilink scan: unique
+ * targets in first-occurrence order, embeds (`![[...]]`) and empty targets
+ * skipped, `|alias` parts dropped. Test-facing convenience only — the editor
+ * repair cache calls `scanDocumentLinkTargets` directly (it also needs the
+ * link spans for its changed-range gate).
+ */
+export function collectDocumentTargets(doc: string): string[] {
+	return scanDocumentLinkTargets(doc).targets;
 }
 
 /**
@@ -1263,44 +1369,90 @@ export default class LinkColorPlugin extends Plugin {
 		await processBatch(otherFiles, false);
 	}
 
-	// Force all open markdown views to re-render their decorations
+	// Force all open markdown views to re-render their decorations.
+	// Full-flag routine: used by settings changes and the reroll paths, which
+	// need every repaint surface (see refreshViews for the split).
 	async forceViewUpdate() {
+		await this.refreshViews({
+			dispatch: true,
+			reconfigure: true,
+			recolorReading: true,
+			reobserve: true,
+		});
+	}
+
+	/**
+	 * Repaint routine with per-surface flags.
+	 *
+	 * - `dispatch`: empty transaction into every open markdown editor so its
+	 *   CM6 ViewPlugin update() runs (per-instance paint tracking decides
+	 *   whether decorations rebuild).
+	 * - `reconfigure`: workspace.updateOptions() re-applies editor extensions.
+	 *   "Fairly expensive" per the Obsidian typings — not called frequently.
+	 * - `recolorReading`: full-container reading-view/link color pass.
+	 * - `reobserve`: tear down and rebuild the reading-view MutationObservers
+	 *   (each creation runs an immediate full pass — avoid on routine refreshes).
+	 *
+	 * The indicator backfill/metadata waves run with `reconfigure` and
+	 * `reobserve` OFF: async data landing must not reconfigure every editor or
+	 * reconnect every observer (whole-app repaint that fights scrolling).
+	 */
+	private async refreshViews(flags: {
+		dispatch: boolean;
+		reconfigure: boolean;
+		recolorReading: boolean;
+		reobserve: boolean;
+	}) {
 		// Pre-compute priority files first so they get the best color distribution
 		await this.priorityPrecompute();
 
-		// Nudge every open CodeMirror editor with an empty transaction. It
-		// carries no changes, but it reaches the plugin's ViewPlugin update() on
-		// both desktop and mobile; per-instance paint tracking there decides
-		// whether decorations rebuild. iterateAllLeaves (not iterateRootLeaves)
-		// so popout-window views repaint too — the instanceof check filters
-		// non-markdown leaves.
-		this.app.workspace.iterateAllLeaves((leaf) => {
-			if (leaf.view instanceof MarkdownView) {
-				// @ts-expect-error - editor.cm is internal but available on desktop
-				const view = leaf.view.editor?.cm as EditorView | undefined;
-				if (view) {
-					view.dispatch({});
+		if (flags.dispatch) {
+			// Nudge every open CodeMirror editor with an empty transaction. It
+			// carries no changes, but it reaches the plugin's ViewPlugin update() on
+			// both desktop and mobile; per-instance paint tracking there decides
+			// whether decorations rebuild. iterateAllLeaves (not iterateRootLeaves)
+			// so popout-window views repaint too — the instanceof check filters
+			// non-markdown leaves.
+			this.app.workspace.iterateAllLeaves((leaf) => {
+				if (leaf.view instanceof MarkdownView) {
+					// @ts-expect-error - editor.cm is internal but available on desktop
+					const view = leaf.view.editor?.cm as EditorView | undefined;
+					if (view) {
+						view.dispatch({});
+					}
 				}
-			}
-		});
+			});
+		}
 
-		// This is the safe, cross-platform way to trigger a re-render
-		// of the CodeMirror extensions. Works on both desktop and mobile.
-		this.app.workspace.updateOptions();
+		if (flags.reconfigure) {
+			// This is the safe, cross-platform way to trigger a re-render
+			// of the CodeMirror extensions. Works on both desktop and mobile.
+			this.app.workspace.updateOptions();
+		}
 
-		// Re-color reading view links
-		this.recolorAllReadingViews();
+		if (flags.recolorReading) {
+			// Re-color reading view links
+			this.recolorAllReadingViews();
+		}
 
-		// Re-setup observers in case dynamic content changed
-		this.setupReadingViewObservers();
+		if (flags.reobserve) {
+			// Re-setup observers in case dynamic content changed
+			this.setupReadingViewObservers();
+		}
 	}
 
 	/**
 	 * Indicator adapter hook: async backfills call this (debounced) when
 	 * gender data lands, so both renderers rebuild with new marker classes.
+	 * Routine refresh: no workspace reconfiguration, no observer churn.
 	 */
 	refreshIndicators(): void {
-		void this.forceViewUpdate();
+		void this.refreshViews({
+			dispatch: true,
+			reconfigure: false,
+			recolorReading: true,
+			reobserve: false,
+		});
 	}
 
 	/**
@@ -1331,6 +1483,62 @@ export default class LinkColorPlugin extends Plugin {
 }
 
 /**
+ * Repair cache entry for one editor view instance: the repaired display
+ * colors computed over the full document target set, plus the `[[...]]`
+ * spans they were computed from (doc-edit staleness gate) and the cache key
+ * (every non-doc input that can change the map).
+ */
+interface RepairMapCacheEntry {
+	key: string;
+	colors: Map<string, string>;
+	/** Absolute doc ranges of the scanned `[[...]]` spans; null = unknown (forces recompute). */
+	linkPositions: Array<{ from: number; to: number }> | null;
+}
+
+/** Stable identity for a repair-colors map: everything except doc content. */
+function buildRepairCacheKey(
+	docLength: number,
+	seed: number,
+	hashMode: HashMode,
+	colorRevision: number,
+	isDarkMode: boolean,
+	repairEnabled: boolean,
+	repairThreshold: number,
+): string {
+	return `${docLength}|${seed}|${hashMode}|${colorRevision}|${isDarkMode ? "dark" : "light"}|${repairEnabled}|${repairThreshold}`;
+}
+
+/**
+ * Content equality for decoration sets: same ranges (both were built in
+ * document order by RangeSetBuilder) and Decoration.eq values.
+ *
+ * This mirrors the regime CM6 itself uses to decide whether an existing mark
+ * node can be kept: `MarkDecoration.eq` compares the mark's tagName and
+ * attribute VALUES (`attrsEq`), so two marks are equal only when their
+ * rendered content — inline style color, classes — is identical. Flagless
+ * rebuilds therefore keep the previous DecorationSet (and its mark DOM
+ * nodes) until a real content change replaces them.
+ */
+function decorationsEquivalent(a: DecorationSet, b: DecorationSet): boolean {
+	if (a.size !== b.size) return false;
+	const iterA = a.iter();
+	const iterB = b.iter();
+	while (iterA.value) {
+		if (
+			!iterB.value ||
+			iterA.from !== iterB.from ||
+			iterA.to !== iterB.to ||
+			!iterA.value.eq(iterB.value)
+		) {
+			return false;
+		}
+		iterA.next();
+		iterB.next();
+	}
+	return !iterB.value;
+}
+
+/**
  * The CM6 ViewPlugin state class for link coloring, factored out of
  * createLinkColorExtension (body unchanged) so tests can drive update() with
  * a fake view and no DOM.
@@ -1350,9 +1558,15 @@ export function createLinkColorViewClass(
 			private lastKnownHashMode: HashMode | null = null;
 			private lastKnownIndicatorRevision: number = -1;
 			private lastKnownResetGeneration: number = -1;
+			// Repair cache: repaired display colors computed once over the full
+			// document target set, keyed by every input that can change them.
+			// Viewport/focus/tree-only rebuilds reuse it so repaired shades do
+			// not flip while scrolling; link positions guard doc edits against
+			// stale reuse. See scanDocumentLinkTargets/buildRepairCacheKey.
+			private repairMapCache: RepairMapCacheEntry | null = null;
 
 			constructor(view: EditorView) {
-				this.decorations = this.buildDecorations(view);
+				this.decorations = this.buildDecorations(view, null);
 				// Debug: Log initial decoration creation on mobile
 				if (isMobile) {
 					console.log("[Link Colorer] ViewPlugin constructor - Initial decorations created");
@@ -1414,7 +1628,18 @@ export function createLinkColorViewClass(
 					treeChanged;
 				
 				if (shouldRebuild) {
-					this.decorations = this.buildDecorations(update.view);
+					const next = this.buildDecorations(update.view, update);
+					// Decoration churn guard: when a rebuild produced equivalent
+					// content (no-op signals like focusChanged or an absorbed tree
+					// advance), keep the PREVIOUS DecorationSet instance — CM6 then
+					// reuses the existing mark nodes instead of replacing them
+					// under the scroll anchor. Doc changes always replace.
+					// (Equality is decorationsEquivalent's Decoration.eq compare —
+					// the same tagName + attribute-VALUES check CM6 applies for
+					// mark DOM-node reuse.)
+					if (update.docChanged || !decorationsEquivalent(next, this.decorations)) {
+						this.decorations = next;
+					}
 					// Debug: Log decoration rebuild on mobile
 					if (isMobile && update.docChanged) {
 						console.log("[Link Colorer] ViewPlugin update - Rebuilt decorations due to:", {
@@ -1469,7 +1694,7 @@ export function createLinkColorViewClass(
 						this.scheduleParseRetry(view);
 						return;
 					}
-					this.decorations = this.buildDecorations(view);
+					this.decorations = this.buildDecorations(view, null);
 					// Plugin field changes between transactions are only re-read on a
 					// view update; an empty transaction is the cheapest such update.
 					view.dispatch({});
@@ -1477,7 +1702,7 @@ export function createLinkColorViewClass(
 				}, PARSE_RETRY_DELAY_MS);
 			}
 
-			buildDecorations(view: EditorView): DecorationSet {
+			buildDecorations(view: EditorView, update: ViewUpdate | null): DecorationSet {
 				const builder = new RangeSetBuilder<Decoration>();
 				const isDarkMode = document.body.classList.contains("theme-dark");
 
@@ -1516,7 +1741,6 @@ export function createLinkColorViewClass(
 				let isEmbed = false;
 				let hasPipe = false;
 				let targetTextBuffer = "";
-				let linkCount = 0;
 				// Decoration index where the current link's segment starts — the
 				// carrier (exactly one span) is designated when the link closes.
 				let linkStartIndex = pendingDecos.length;
@@ -1557,8 +1781,10 @@ export function createLinkColorViewClass(
 							if (type.includes("formatting-link-end") || text === "]]") {
 								if (inLink && !isEmbed && targetTextBuffer) {
 									// Completed link: its canonical (base) color is recorded
-									// into the caches below, in document order.
+									// into the caches below, in document order, and the
+									// final target joins the repair set / subset check.
 									recordTargets.push(targetTextBuffer);
+									trackRepairTarget(targetTextBuffer);
 									// Exactly one span of this link carries the marker.
 									const carrier = chooseIndicatorCarrier(
 										pendingDecos.slice(linkStartIndex),
@@ -1584,26 +1810,26 @@ export function createLinkColorViewClass(
 
 								if (text === "|" || type.includes("formatting-link-pipe")) {
 									hasPipe = true;
-									// The alias part is colored by the link's full target.
-									trackRepairTarget(targetTextBuffer);
+									// The alias part is colored by the link's full target;
+									// the target itself joins the repair set when the link
+									// closes (it is not known to complete until then).
 									return;
 								}
 
 								if (!type.includes("formatting")) {
 									if (!hasPipe) {
 										targetTextBuffer += text;
-										// In-progress (partial) link: each text node is colored
-										// by the target accumulated so far and participates in
-										// the repair set as a normal target, but never pins
-										// cache entries (see the no-cache base lookups below).
+										// In-progress (partial) link text: the target is still
+										// accumulating, so it stays OUT of the repair set and
+										// the cache subset check (both are completed-target
+										// only); the paint loop colors it per build from its
+										// current text and never pins cache entries.
 										pendingDecos.push({
 											from: node.from,
 											to: node.to,
 											target: targetTextBuffer,
 											isAlias: false,
 										});
-										trackRepairTarget(targetTextBuffer);
-										linkCount++;
 									} else {
 										// Alias text: colored by the link's full target.
 										pendingDecos.push({
@@ -1612,7 +1838,6 @@ export function createLinkColorViewClass(
 											target: targetTextBuffer,
 											isAlias: true,
 										});
-										linkCount++;
 									}
 								}
 							}
@@ -1632,25 +1857,137 @@ export function createLinkColorViewClass(
 					);
 				}
 
-				// Per-page repair: earlier targets keep their base color; later
-				// ones shift to a variant of their base when they sit within ΔE00
-				// of an already-assigned color. Base lookups use the no-cache path
-				// so partial targets never pin cache entries.
-				const finalColors = repairPageColors(
-					repairTargets,
-					(target) => getColor(target, plugin.settings, isDarkMode, false),
-					{
-						enabled: plugin.settings.pageCollisionRepair,
-						threshold: plugin.settings.repairDeltaEThreshold,
-					},
+				// Per-page repair: repaired display colors are computed ONCE over
+				// the full document target set and cached on this view instance;
+				// viewport/focus/tree-only rebuilds reuse the cached map so shades
+				// do not flip while scrolling (the repair walk is order-dependent,
+				// so a visible-range-only pass changed results as the viewport
+				// moved). A doc edit reuses the cache only when its changed ranges
+				// (composed old-doc coordinates from update.changes — per-transaction
+				// ranges would be in each transaction's PREDECESSOR frame and mix
+				// coordinates under multi-transaction updates) touch no stored
+				// `[[...]]` span; the cached positions are remapped through the
+				// same changes so the gate stays cheap on the next edit too. The
+				// full-doc scanned color map holds COMPLETED targets only; partial
+				// (unclosed) links are painted per build by the partial-paint path
+				// below. Side effects below (record stats, backfill queueing,
+				// indicator class sync) always run — the cache only short-circuits
+				// the repairPageColors walk. The key is read AFTER the record loop
+				// so pins made by this very build are absorbed into the key.
+				const cached = this.repairMapCache;
+				let finalColors: Map<string, string> | null = null;
+				const docChanged = update?.docChanged === true;
+				const changes = update?.changes;
+				const changedRanges: Array<{ from: number; to: number }> = [];
+				if (docChanged && changes) {
+					changes.iterChangedRanges((fromA, toA) => {
+						changedRanges.push({ from: fromA, to: toA });
+					});
+				}
+				const repairKey = buildRepairCacheKey(
+					view.state.doc.length,
+					plugin.settings.customSeed,
+					plugin.settings.hashMode,
+					plugin.getColorRevision(),
+					isDarkMode,
+					plugin.settings.pageCollisionRepair,
+					plugin.settings.repairDeltaEThreshold,
 				);
+				if (cached) {
+					let reusable: boolean;
+					if (docChanged) {
+						// Length-preserving edits reach this branch (the key includes
+						// doc length, so anything else already invalidates); keep the
+						// colors when the edit touched no link span.
+						reusable = cached.linkPositions !== null &&
+							changedRanges.every(
+								(range) =>
+									!cached.linkPositions!.some(
+										(position) =>
+											range.from <= position.to && range.to >= position.from,
+									),
+							);
+					} else {
+						reusable = cached.key === repairKey;
+					}
+					// Painted targets must all exist in the cached map (the full-doc
+					// scan is a superset of the parser's output; the subset guard
+					// catches pathological parses and doc edits that created links).
+					// Completed targets only: partial (unclosed) link text never
+					// enters repairTargets and is painted per build outside the map.
+					if (reusable) {
+						for (const target of repairTargets) {
+							if (!cached.colors.has(target)) {
+								reusable = false;
+								break;
+							}
+						}
+					}
+					if (reusable) {
+						finalColors = cached.colors;
+						if (docChanged && cached.linkPositions) {
+							// Cheap position refresh: remap the old spans through the
+							// changes (intersection-free by construction above), and
+							// re-key the cache to the current doc state.
+							let positions: Array<{ from: number; to: number }> =
+								cached.linkPositions;
+							for (const transaction of update.transactions) {
+								positions = positions.map((position) => ({
+									from: transaction.changes.mapPos(position.from),
+									to: transaction.changes.mapPos(position.to),
+								}));
+							}
+							cached.linkPositions = positions;
+							cached.key = repairKey;
+						}
+					}
+				}
+				// Theme note background for the WCAG legibility conform: shared by
+				// the repair walk below and the partial-link paint path (which
+				// runs outside the cached map on every build).
+				const backgroundHex = THEME_BACKGROUNDS[isDarkMode ? "dark" : "light"];
+				if (!finalColors) {
+					const scan = scanDocumentLinkTargets(view.state.doc.toString());
+					finalColors = repairPageColors(
+						scan.targets,
+						(target) => getColor(target, plugin.settings, isDarkMode, false),
+						{
+							enabled: plugin.settings.pageCollisionRepair,
+							threshold: plugin.settings.repairDeltaEThreshold,
+							meetsContrast: (hex) =>
+								contrastRatio(hex, backgroundHex) >= MIN_CONTRAST_RATIO,
+							conformBase: (hex) => ensureContrast(hex, backgroundHex),
+						},
+					);
+					this.repairMapCache = {
+						key: repairKey,
+						colors: finalColors,
+						linkPositions: scan.positions,
+					};
+				}
 
 				// Gender-indicator source path: the owning file for link resolution.
 				const indicatorSourcePath = plugin.indicatorAdapter?.sourcePathFromView(view) ?? null;
 
+				// Completed targets of this build: a map miss for one of these is
+				// a pathological parse (skip), while a miss for anything else is
+				// partial (unclosed) link text → per-build paint path below.
+				const completedTargets = new Set(recordTargets);
+
 				for (const deco of pendingDecos) {
-					const color = finalColors.get(deco.target);
-					if (!color) continue;
+					// Cached/repaired path first; partial (unclosed) link text
+					// misses the map (the full-doc scan only holds completed
+					// targets) and is painted per build from its current text:
+					// hash-palette base without pinning caches, then the same
+					// WCAG conform the repair walk applies to base colors.
+					let color = finalColors.get(deco.target);
+					if (!color) {
+						if (completedTargets.has(deco.target)) continue;
+						color = ensureContrast(
+							getColor(deco.target, plugin.settings, isDarkMode, false),
+							backgroundHex,
+						);
+					}
 					// Synchronous memo lookup (carriers only): a miss renders
 					// marker-free now and queues a batched async backfill
 					// (indicators-adapter.ts); the backfill's revision bump
@@ -1672,11 +2009,6 @@ export function createLinkColorViewClass(
 								`${deco.isAlias ? "consistent-link-alias" : "consistent-link-target"}${indicatorClass ? ` ${indicatorClass}` : ""}`,
 						}),
 					);
-				}
-
-				// Debug: Log link count on mobile
-				if (isMobile && linkCount > 0) {
-					console.log(`[Link Colorer] Built ${linkCount} link decorations`);
 				}
 
 				// Peer-facing signal: a completed link was recorded into the

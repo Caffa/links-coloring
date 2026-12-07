@@ -370,24 +370,21 @@ export function applyAggressiveVariant(
 		);
 	}
 
-	// Lightness: mode-specific ranges from settings
+	// Lightness: bounded noise around the BASE color's own lightness, clamped
+	// into the theme band. (Previously this re-pinned every link to the band
+	// midpoint, flattening the palette's per-slot lightness spread.)
+	const AGGRESSIVE_LIGHTNESS_NOISE = 6; // ±3% lightness (this file's HSL lightness is 0..100)
 	if (isDarkMode) {
-		const lightRange = settings.darkLightnessMax - settings.darkLightnessMin;
-		const lightTarget =
-			(settings.darkLightnessMin + settings.darkLightnessMax) / 2;
-		const lightNoise = (rand(7) - 0.5) * (lightRange * 0.2);
+		const lightNoise = (rand(7) - 0.5) * AGGRESSIVE_LIGHTNESS_NOISE;
 		hsl.l = Math.max(
 			settings.darkLightnessMin,
-			Math.min(settings.darkLightnessMax, lightTarget + lightNoise),
+			Math.min(settings.darkLightnessMax, hsl.l + lightNoise),
 		);
 	} else {
-		const lightRange = settings.lightLightnessMax - settings.lightLightnessMin;
-		const lightTarget =
-			(settings.lightLightnessMin + settings.lightLightnessMax) / 2;
-		const lightNoise = (rand(7) - 0.5) * (lightRange * 0.3);
+		const lightNoise = (rand(7) - 0.5) * AGGRESSIVE_LIGHTNESS_NOISE;
 		hsl.l = Math.max(
 			settings.lightLightnessMin,
-			Math.min(settings.lightLightnessMax, lightTarget + lightNoise),
+			Math.min(settings.lightLightnessMax, hsl.l + lightNoise),
 		);
 	}
 

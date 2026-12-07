@@ -32,7 +32,7 @@ const WHITE_Z = 1.08883;
 const EPSILON = 216 / 24389;
 const KAPPA = 24389 / 27;
 
-function parseHexRgb(hex: string): [number, number, number] {
+export function parseHexRgb(hex: string): [number, number, number] {
 	const h = hex.replace("#", "");
 	return [
 		parseInt(h.substring(0, 2), 16),
@@ -117,6 +117,33 @@ export function cielabToSrgbHex(lab: Lab): string | null {
 
 	const toHex = (n: number) => n.toString(16).padStart(2, "0");
 	return "#" + toHex(toChannel(linearR)) + toHex(toChannel(linearG)) + toHex(toChannel(linearB));
+}
+
+/**
+ * WCAG 2.x relative luminance of an sRGB hex (#rrggbb): R/G/B are
+ * linearized, then combined as L = 0.2126R + 0.7152G + 0.0722B. Used by the
+ * repair pass's contrast guard (a distinctness-metric variant can still be
+ * illegible against the note background).
+ */
+export function srgbHexToRelativeLuminance(hex: string): number {
+	const [r, g, b] = parseHexRgb(hex);
+	return (
+		0.2126 * srgbChannelToLinear(r) +
+		0.7152 * srgbChannelToLinear(g) +
+		0.0722 * srgbChannelToLinear(b)
+	);
+}
+
+/**
+ * WCAG contrast ratio between two sRGB hex colors (1..21), computed with the
+ * lighter luminance in the numerator: (L1 + 0.05) / (L2 + 0.05).
+ */
+export function contrastRatio(hexA: string, hexB: string): number {
+	const luminanceA = srgbHexToRelativeLuminance(hexA);
+	const luminanceB = srgbHexToRelativeLuminance(hexB);
+	const lighter = Math.max(luminanceA, luminanceB);
+	const darker = Math.min(luminanceA, luminanceB);
+	return (lighter + 0.05) / (darker + 0.05);
 }
 
 /**
