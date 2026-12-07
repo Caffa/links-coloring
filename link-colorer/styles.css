@@ -346,12 +346,18 @@
  * color we set on our mark spans whenever the anchor sits above or beside
  * them (observed on mobile WKWebView; same root cause reported by
  * Supercharged Links #232/#271, whose fix is a matching inherit rule).
- * Scoped to anchors connected to our decoration spans so unrelated,
+ * An unknown selector invalidates the ENTIRE comma-separated rule, so the
+ * :has() selectors live in their own rule below: engines without :has()
+ * support (WebKit < 15.4) drop that rule but keep the broad-engine one
+ * here. Scoped to anchors connected to our decoration spans so unrelated,
  * external, and unresolved links keep their theme styling. Desktop impact
- * is a no-op (anchors there have no text of their own). Older desktop
- * builds without :has() support simply ignore those selectors. */
+ * is a no-op (anchors there have no text of their own). */
 .consistent-link-target a.cm-underline,
-.consistent-link-alias a.cm-underline,
+.consistent-link-alias a.cm-underline {
+    color: inherit !important;
+    -webkit-text-fill-color: inherit !important;
+}
+
 a.cm-underline:has(.consistent-link-target),
 a.cm-underline:has(.consistent-link-alias),
 a.cm-underline:has(+ .consistent-link-target),
