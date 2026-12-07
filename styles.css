@@ -394,6 +394,19 @@ a.cm-underline:has(+ .consistent-link-alias) {
     -webkit-text-fill-color: currentColor;
 }
 
+/* ❀ covers less of its em-box than ⚔; the larger size equalizes optical weight. */
+.lc-ind-f::before {
+    font-size: 0.68em;
+}
+
+/* Opt-in: paint the glyph with a Dynamic Highlights-style background so it
+   matches highlighted sentence text. Editor-scoped: DH paints nothing in
+   Reading view, so the glyph must stay transparent there. */
+.cm-line .lc-ind-f::before,
+.cm-line .lc-ind-m::before {
+    background-color: var(--lc-ind-bg, transparent);
+}
+
 /* In reading view, keep the glyph from inheriting theme anchor styling. */
 .markdown-preview-view .lc-ind-f::before,
 .markdown-preview-view .lc-ind-m::before {

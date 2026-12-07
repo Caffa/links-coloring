@@ -29,6 +29,14 @@ discord_channel: https://discord.com/channels/1486966847810043924/14974482787391
 
 ## Log
 
+### 2026-12-07 — Fix: glyph optical size equalization + opt-in `--lc-ind-bg` sentence background
+
+Two user-reported glyph defects fixed in `styles.css` only. (1) Size equalization: ❀ now renders at `0.68em` while ⚔ stays at `0.55em`, because the flower covers less of its em-box and needed the larger size to optically match the crossed swords. (2) The glyph used to show whatever shows behind it, which punched a see-through hole in text highlighted by Dynamic Highlights; a new opt-in `--lc-ind-bg` CSS variable (set on `body` from a CSS snippet — README documents the Dialogue rule's example) paints the glyph with that background instead. Editor-scoped (`.cm-line` only) by design: the DH fork paints nothing in Reading view, so the glyph must stay transparent there. One background color applies to all glyphs; per-rule colors cannot be distinguished. No TS changes; 162/162 tests pass.
+
+Next: merge `feat/link-gender-indicators` to master.
+
+https://discord.com/channels/1486966847810043924/1579425186032123914
+
 ### 2026-12-07 — Mobile confirmed working; README documents per-device enablement
 
 The user verified on-device that mobile link coloring works in both Live Preview and reading mode — the earlier "stale mobile build" worry was not the cause. The actual explanation: Obsidian community-plugin enablement is per-device, so the synced plugin had arrived disabled on the phone; enabling it in Settings → Community plugins fixed it. README updated (commit 58e78aa): a Mobile bullet under Features, plus a Note covering the per-device enablement gotcha and v2.1.1's instant repaint behavior. Net result: this branch's mobile fixes (dispatch on mobile + the `:has()` CSS split) plus per-device enablement mean mobile is fully working.

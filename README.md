@@ -37,6 +37,16 @@ The settings menu shows you what the colors look like.
     - `[[Char - Charlus]]` → Colors based on "Charlus"
     - `[[Loc - Hogwarts]]` → Colors based on "Hogwarts"
 
+### Glyph background (--lc-ind-bg)
+
+By default the gender glyph is see-through: it shows whatever shows behind it. To match a Dynamic Highlights rule that paints sentence backgrounds, set this once in a CSS snippet, e.g.:
+
+```css
+body { --lc-ind-bg: color-mix(in hsl, var(--background-primary-alt) 84%, rgb(var(--mono-rgb-100))); }
+```
+
+This applies in Live Preview / Source mode only; in Reading view the glyph stays transparent because Dynamic Highlights paints nothing there. One background color applies to all glyphs — per-rule colors cannot be distinguished.
+
 ## Public API for other plugins
 
 Other plugins can ask Link Colorer for the color of a link. The result is exact for links Link Colorer has already colored; otherwise it is computed deterministically from the text hash (matching what Live Preview will paint first). API calls never mutate the color cache, usage stats, or collision statistics. Consumers should refresh on the `link-colorer:recolor` workspace event.
