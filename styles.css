@@ -389,7 +389,7 @@ a.cm-underline:has(+ .consistent-link-alias) {
     font-size: 0.55em;
     opacity: 0.7;
     margin-right: 0.1em;
-    vertical-align: super;
+    vertical-align: baseline;
     color: inherit;
     -webkit-text-fill-color: currentColor;
 }
