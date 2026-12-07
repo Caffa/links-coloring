@@ -40,13 +40,19 @@ The settings menu shows you what the colors look like.
 
 ### Glyph background (--lc-ind-bg)
 
-By default the gender glyph is see-through: it shows whatever shows behind it. To match a Dynamic Highlights rule that paints sentence backgrounds, set this once in a CSS snippet, e.g.:
+By default the gender glyph is see-through: it shows whatever shows behind it. To match a Dynamic Highlights rule that paints sentence backgrounds, set the variable in a CSS snippet — preferably scoped to that rule's highlight class, since the variable inherits down the DOM and only glyphs inside those highlighted ranges get tinted (the plugin's `var(--lc-ind-bg, transparent)` fallback keeps every other glyph transparent):
+
+```css
+.Dialogue { --lc-ind-bg: color-mix(in hsl, var(--background-primary-alt) 84%, rgb(var(--mono-rgb-100))); }
+```
+
+One colour per highlight class — repeat one rule per class (each class tints its own glyphs with its own colour). If you'd rather not scope, the blunt global form tints every glyph — even ones outside highlighted text:
 
 ```css
 body { --lc-ind-bg: color-mix(in hsl, var(--background-primary-alt) 84%, rgb(var(--mono-rgb-100))); }
 ```
 
-This applies in Live Preview / Source mode only; in Reading view the glyph stays transparent because Dynamic Highlights paints nothing there. One background color applies to all glyphs — per-rule colors cannot be distinguished. The example's `color-mix(...)` needs a recent Obsidian/Chromium (111+); if unsupported, the declaration is ignored and the glyph simply stays transparent (benign fallback).
+This applies in Live Preview / Source mode only; in Reading view the glyph stays transparent because Dynamic Highlights paints nothing there. The example's `color-mix(...)` needs a recent Obsidian/Chromium (111+); if unsupported, the declaration is ignored and the glyph simply stays transparent (benign fallback).
 
 ## Public API for other plugins
 
