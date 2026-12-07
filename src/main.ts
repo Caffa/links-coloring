@@ -239,15 +239,13 @@ let openedFiles = new LimitedSet<string>(150); // Initial size, updated on vault
 let precomputedFiles = new LimitedSet<string>(75); // Initial size, updated on vault detection
 // Track when files were last precomputed (for cooldown)
 const lastPrecomputeTime = new Map<string, number>();
-// Track last known seed to detect changes - used to force view updates
-// Initialize to -1 (an impossible seed value) to force initial render
-let lastKnownSeed: number = -1;
-// Track last known hash mode to detect changes and invalidate cache
-let lastKnownHashMode: HashMode | null = null;
-// Indicator revision tracking, mirroring lastKnownSeed: the rebuild predicate
-// must catch the revision bump an async backfill makes between transactions,
-// because `{}`-dispatch updates carry no other changed flag.
-let lastKnownIndicatorRevision = -1;
+// Paint generation: bumped by resetColorState() so every live view instance
+// rebuilds after a cache reset even when the seed is unchanged ("Reset color
+// cache"). Instances track the generation they last painted at.
+let colorResetGeneration = 0;
+// Hash mode whose caches have already been wiped globally. The wipe in the
+// view update must run once per mode change, not once per view instance.
+let wipedHashMode: HashMode | null = null;
 
 // Mobile fix: CM6 parses only an initial window (~3000 chars) eagerly, so the
 // first buildDecorations() can run against an incomplete syntax tree and
@@ -752,10 +750,6 @@ export default class LinkColorPlugin extends Plugin {
 
 	async onload() {
 		await this.loadSettings();
-		// Initialize seed tracking from settings
-		lastKnownSeed = this.settings.customSeed;
-		// Initialize hash mode tracking from settings to avoid spurious cache clear on first render
-		lastKnownHashMode = this.settings.hashMode;
 
 		// --- Public API (shared with window so other plugins can poll) ---
 		this.api = createPublicApi(this);
@@ -780,7 +774,6 @@ export default class LinkColorPlugin extends Plugin {
 		this.indicatorAdapter = new IndicatorAdapter(this);
 		this.indicatorAdapter.attach();
 		this.indicatorAdapter.syncSettings();
-		lastKnownIndicatorRevision = getIndicatorRevision();
 
 		// --- Command: Show Link Collision Statistics ---
 		this.addCommand({
@@ -1040,9 +1033,6 @@ export default class LinkColorPlugin extends Plugin {
 		openedFiles.clear();
 		lastPrecomputeTime.clear();
 		currentParentFolderPath = null;
-		lastKnownSeed = -1;
-		lastKnownHashMode = null;
-		lastKnownIndicatorRevision = -1;
 		resetDarkModeRevision();
 		fileSwitchesSinceLastRerollCheck = 0;
 	}
@@ -1198,15 +1188,14 @@ export default class LinkColorPlugin extends Plugin {
 		// Note: Don't clear openedFiles - we want to remember which files
 		// have been opened even after color reset, to distinguish between
 		// "new files" and "switching between already-open tabs"
-		// Reset seed tracking to force view update on next render
-		// Setting to -1 ensures next view update will detect seed change
-		lastKnownSeed = -1;
-		// Same for the indicator revision: a reset means one forced rebuild even
-		// if the indicator revision itself was not observed to change.
-		lastKnownIndicatorRevision = -1;
-		// Keep hash mode tracking at its current value.
+		// Bump the paint generation: every live view instance rebuilds once on
+		// its next update, even when the seed is unchanged ("Reset color cache"
+		// button). Reroll callers pass through here too and also change the
+		// seed, so the generation bump is their forced-rebuild signal as well.
+		colorResetGeneration++;
+		// Keep per-instance hash mode tracking at its current value.
 		// After a reroll, the caches are empty and will be repopulated by priorityPrecompute / view update.
-		// If lastKnownHashMode were reset to null, the next CM6 ViewPlugin update would see
+		// If instances reset their lastKnownHashMode to null, the next CM6 ViewPlugin update would see
 		// hashModeChanged=true and clear the freshly repopulated textColorMap again, leaving
 		// collision statistics empty while links are still colored.
 		// Reset auto-reroll check counter
@@ -1279,21 +1268,21 @@ export default class LinkColorPlugin extends Plugin {
 		// Pre-compute priority files first so they get the best color distribution
 		await this.priorityPrecompute();
 
-		// Force CodeMirror editors to re-render decorations.
-		// On desktop, we can dispatch an empty transaction to trigger a re-render.
-		// On mobile, the editor may not expose .cm directly, so we use
-		// workspace.updateOptions() which triggers a full state update.
-		if (!this.isMobile) {
-			this.app.workspace.iterateRootLeaves((leaf) => {
-				if (leaf.view instanceof MarkdownView) {
-					// @ts-expect-error - editor.cm is internal but available on desktop
-					const view = leaf.view.editor?.cm as EditorView | undefined;
-					if (view) {
-						view.dispatch({});
-					}
+		// Nudge every open CodeMirror editor with an empty transaction. It
+		// carries no changes, but it reaches the plugin's ViewPlugin update() on
+		// both desktop and mobile; per-instance paint tracking there decides
+		// whether decorations rebuild. iterateAllLeaves (not iterateRootLeaves)
+		// so popout-window views repaint too — the instanceof check filters
+		// non-markdown leaves.
+		this.app.workspace.iterateAllLeaves((leaf) => {
+			if (leaf.view instanceof MarkdownView) {
+				// @ts-expect-error - editor.cm is internal but available on desktop
+				const view = leaf.view.editor?.cm as EditorView | undefined;
+				if (view) {
+					view.dispatch({});
 				}
-			});
-		}
+			}
+		});
 
 		// This is the safe, cross-platform way to trigger a re-render
 		// of the CodeMirror extensions. Works on both desktop and mobile.
@@ -1354,6 +1343,13 @@ export function createLinkColorViewClass(
 			decorations: DecorationSet;
 			private parseRetryTimer: number | null = null;
 			private parseRetries = 0;
+			// Per-instance paint tracking: the values this instance last painted
+			// with. Module-level sentinels were consumed by the first view's
+			// update(), leaving every other view stale until a real transaction.
+			private lastKnownSeed: number = -1;
+			private lastKnownHashMode: HashMode | null = null;
+			private lastKnownIndicatorRevision: number = -1;
+			private lastKnownResetGeneration: number = -1;
 
 			constructor(view: EditorView) {
 				this.decorations = this.buildDecorations(view);
@@ -1367,19 +1363,27 @@ export function createLinkColorViewClass(
 			update(update: ViewUpdate) {
 				// Check if the seed changed (settings were updated)
 				const currentSeed = plugin.settings.customSeed;
-				const seedChanged = lastKnownSeed !== currentSeed;
+				const seedChanged = this.lastKnownSeed !== currentSeed;
 				// Check if hash mode changed (requires cache invalidation)
 				const currentHashMode = plugin.settings.hashMode;
-				const hashModeChanged = lastKnownHashMode !== currentHashMode;
+				const hashModeChanged = this.lastKnownHashMode !== currentHashMode;
 				// Check if the indicator revision changed: async gender backfills
 				// bump it and refreshIndicators() dispatches a flagless `{}` — the
 				// only rebuild signal in that update is this revision term.
 				const currentIndicatorRevision = getIndicatorRevision();
 				const indicatorRevisionChanged =
-					lastKnownIndicatorRevision !== currentIndicatorRevision;
+					this.lastKnownIndicatorRevision !== currentIndicatorRevision;
+				// A resetColorState() run (reroll, "Reset color cache") bumps the
+				// paint generation; each instance rebuilds exactly once per bump.
+				const resetGenerationChanged =
+					colorResetGeneration !== this.lastKnownResetGeneration;
 				
-				// Clear cache when hash mode changes to ensure colors update immediately
-				if (hashModeChanged) {
+				// Clear cache when hash mode changes to ensure colors update immediately.
+				// Every stale instance sees hashModeChanged until it repaints, so the
+				// module-level wipedHashMode guard runs the wipe and its revision
+				// bump once per mode value, not once per view.
+				if (hashModeChanged && wipedHashMode !== currentHashMode) {
+					wipedHashMode = currentHashMode;
 					textColorMap.clear();
 					linkPaletteIndexMap.clear();
 					colorUsageMap.clear();
@@ -1405,6 +1409,7 @@ export function createLinkColorViewClass(
 					seedChanged ||
 					hashModeChanged ||
 					indicatorRevisionChanged ||
+					resetGenerationChanged ||
 					update.focusChanged ||
 					treeChanged;
 				
@@ -1422,10 +1427,10 @@ export function createLinkColorViewClass(
 					}
 				}
 				
-				// Update the tracked values after processing
-				lastKnownSeed = currentSeed;
-				lastKnownHashMode = currentHashMode;
-				lastKnownIndicatorRevision = currentIndicatorRevision;
+				// Per-instance paint tracking is written at the build site
+				// (buildDecorations): only a build actually paints with new
+				// values, and constructor, update(), and parse-retry builds all
+				// flow through there.
 			}
 
 			destroy(): void {
@@ -1683,9 +1688,15 @@ export function createLinkColorViewClass(
 					plugin.bumpColorRevision();
 				}
 
-				// Indicator tracking: this build consulted getIndicatorRevision()
-				// for its lookups, so it absorbs any backfill bump it observed.
-				lastKnownIndicatorRevision = getIndicatorRevision();
+				// Per-instance paint tracking: this build painted with these
+				// values, so record them on the instance that painted
+				// (constructor, update(), and parse-retry builds all flow through
+				// here). Module-level sentinels let the first view consume the
+				// change signal and left every other view stale.
+				this.lastKnownSeed = plugin.settings.customSeed;
+				this.lastKnownHashMode = plugin.settings.hashMode;
+				this.lastKnownIndicatorRevision = getIndicatorRevision();
+				this.lastKnownResetGeneration = colorResetGeneration;
 
 				return builder.finish();
 			}

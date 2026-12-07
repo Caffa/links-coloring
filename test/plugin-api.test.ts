@@ -12,6 +12,9 @@ import { readFileSync } from "node:fs";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView, ViewUpdate } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// Aliased to test/obsidian-mock.ts by vitest.config.ts — the same class the
+// src instanceof checks see.
+import { MarkdownView } from "obsidian";
 import LinkColorPlugin, { createLinkColorViewClass } from "../src/main";
 import { LINK_COLORER_API_VERSION, buildTargetColorMap } from "../src/public-api";
 import { getCurrentConfig } from "../src/performance-config";
@@ -57,6 +60,9 @@ function makeApp() {
 			getActiveFile: () => null,
 			updateOptions: () => {},
 			iterateRootLeaves: (_cb: unknown) => {},
+			// Real Workspace API also has this; forceViewUpdate uses it to
+			// reach popout-window views (no-op: no leaves in the mock).
+			iterateAllLeaves: (_cb: unknown) => {},
 			on: (name: string, callback: Handler) => {
 				if (!handlers.has(name)) handlers.set(name, []);
 				handlers.get(name)!.push(callback);
@@ -385,16 +391,19 @@ describe("plugin color primitive API", () => {
 		const stale = plugin.getTargetColorMap();
 		expect(stale.size).toBe(1);
 
-		// Settings changed the hash mode; the next CM6 ViewPlugin update()
-		// detects it against lastKnownHashMode.
-		plugin.settings.hashMode = "random";
-
-		// Drive the real view-plugin state class with a fake EditorView whose
-		// viewport is empty: no decorations are built, nothing re-pins.
+		// The view instance already exists when the setting flips (an open
+		// editor); its constructor build painted with the old mode.
 		const ViewClass = createLinkColorViewClass(plugin, false);
 		const fakeView = { visibleRanges: [] } as unknown as EditorView;
 		const view = new ViewClass(fakeView);
 		const fakeState = { field: () => undefined } as unknown as EditorState;
+
+		// Settings changed the hash mode; the next CM6 ViewPlugin update()
+		// detects it against the hash mode this instance last painted with.
+		plugin.settings.hashMode = "random";
+
+		// Drive the real view-plugin state class with a fake EditorView whose
+		// viewport is empty: no decorations are built, nothing re-pins.
 		view.update({
 			docChanged: false,
 			viewportChanged: false,
@@ -444,6 +453,146 @@ describe("plugin color primitive API", () => {
 		// Revision tracked: no rebuild loop on subsequent flagless updates.
 		drive();
 		expect(buildSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it("repaints every live view instance after a reroll changes the seed", async () => {
+		const { plugin } = await makeLoadedPlugin();
+		const ViewClass = createLinkColorViewClass(plugin, false);
+		const fakeView = { visibleRanges: [] } as unknown as EditorView;
+		const fakeState = { field: () => undefined } as unknown as EditorState;
+		const view1 = new ViewClass(fakeView);
+		const view2 = new ViewClass(fakeView);
+		// sourcePathFromView is consulted exactly once per buildDecorations —
+		// a call count proxy for "the decorations were rebuilt".
+		const adapter = plugin.indicatorAdapter!;
+		const buildSpy = vi.spyOn(adapter, "sourcePathFromView");
+		const drive = (view: { update: (u: ViewUpdate) => void }) =>
+			view.update({
+				docChanged: false,
+				viewportChanged: false,
+				focusChanged: false,
+				startState: fakeState,
+				state: fakeState,
+				view: fakeView,
+			} as unknown as ViewUpdate);
+
+		// Reroll: a new seed lands and forceViewUpdate() dispatches flagless
+		// `{}` updates to every leaf. Per-instance tracking must rebuild BOTH
+		// views — module-level sentinels let the first update consume the
+		// change signal and left every other view stale.
+		plugin.settings.customSeed += 1;
+		drive(view1);
+		expect(buildSpy).toHaveBeenCalledTimes(1);
+		drive(view2);
+		expect(buildSpy).toHaveBeenCalledTimes(2);
+
+		// Both views absorbed the new seed: no rebuild loop afterwards.
+		drive(view1);
+		drive(view2);
+		expect(buildSpy).toHaveBeenCalledTimes(2);
+	});
+
+	it("resetColorState forces one rebuild per live view even without a seed change", async () => {
+		const { plugin } = await makeLoadedPlugin();
+		const ViewClass = createLinkColorViewClass(plugin, false);
+		const fakeView = { visibleRanges: [] } as unknown as EditorView;
+		const fakeState = { field: () => undefined } as unknown as EditorState;
+		const view1 = new ViewClass(fakeView);
+		const view2 = new ViewClass(fakeView);
+		const adapter = plugin.indicatorAdapter!;
+		const buildSpy = vi.spyOn(adapter, "sourcePathFromView");
+		const drive = (view: { update: (u: ViewUpdate) => void }) =>
+			view.update({
+				docChanged: false,
+				viewportChanged: false,
+				focusChanged: false,
+				startState: fakeState,
+				state: fakeState,
+				view: fakeView,
+			} as unknown as ViewUpdate);
+
+		// "Reset color cache" clears the caches WITHOUT changing the seed;
+		// the paint-generation bump is the per-instance rebuild signal.
+		plugin.resetColorState();
+		drive(view1);
+		drive(view2);
+		expect(buildSpy).toHaveBeenCalledTimes(2);
+
+		// Idempotent: the generation is absorbed by the rebuilds above.
+		drive(view1);
+		drive(view2);
+		expect(buildSpy).toHaveBeenCalledTimes(2);
+	});
+
+	it("wipes hash-mode caches once across views while every view repaints", async () => {
+		const { plugin } = await makeLoadedPlugin();
+
+		getColor("Alice", plugin.settings, true);
+		expect(plugin.getTargetColorMap().size).toBe(1);
+
+		const ViewClass = createLinkColorViewClass(plugin, false);
+		const fakeView = { visibleRanges: [] } as unknown as EditorView;
+		const fakeState = { field: () => undefined } as unknown as EditorState;
+		const view1 = new ViewClass(fakeView);
+		const view2 = new ViewClass(fakeView);
+		const adapter = plugin.indicatorAdapter!;
+		const buildSpy = vi.spyOn(adapter, "sourcePathFromView");
+		const drive = (view: { update: (u: ViewUpdate) => void }) =>
+			view.update({
+				docChanged: false,
+				viewportChanged: false,
+				focusChanged: false,
+				startState: fakeState,
+				state: fakeState,
+				view: fakeView,
+			} as unknown as ViewUpdate);
+
+		// "strict-acronym" is not used by any other test, so the module-level
+		// wipedHashMode guard is un-poisoned for this value regardless of
+		// what earlier tests wiped.
+		plugin.settings.hashMode = "strict-acronym";
+
+		drive(view1);
+		expect(buildSpy).toHaveBeenCalledTimes(1);
+		// The first stale view ran the wipe: exactly one revision bump.
+		expect(plugin.getColorRevision()).toBe(1);
+
+		drive(view2);
+		expect(buildSpy).toHaveBeenCalledTimes(2);
+		// The second view repaints but does NOT re-wipe: the guard keeps the
+		// wipe at one per mode value instead of once per view instance.
+		expect(plugin.getColorRevision()).toBe(1);
+		expect(plugin.getTargetColorMap().size).toBe(0);
+	});
+
+	it("forceViewUpdate dispatches the empty transaction on mobile too", async () => {
+		const app = makeApp();
+		app.isMobile = true;
+		const plugin = new LinkColorPlugin(app as unknown as object, MANIFEST);
+		await plugin.onload();
+
+		// Reading-view passes touch real DOM leaves; this test only proves the
+		// CM6 dispatch reaches the (mocked) mobile editor.
+		const spied = plugin as unknown as {
+			recolorAllReadingViews: () => void;
+			setupReadingViewObservers: () => void;
+		};
+		vi.spyOn(spied, "recolorAllReadingViews").mockImplementation(() => {});
+		vi.spyOn(spied, "setupReadingViewObservers").mockImplementation(() => {});
+
+		const dispatch = vi.fn();
+		const leaf = {
+			view: Object.assign(new MarkdownView(), { editor: { cm: { dispatch } } }),
+		};
+		(app.workspace as unknown as {
+			iterateAllLeaves: (cb: (l: unknown) => void) => void;
+		}).iterateAllLeaves = (cb) => cb(leaf);
+
+		// Regression: the old `if (!this.isMobile)` guard skipped this dispatch
+		// entirely on mobile, so flagless updates never arrived there.
+		await plugin.forceViewUpdate();
+		expect(dispatch).toHaveBeenCalledTimes(1);
+		expect(dispatch).toHaveBeenCalledWith({});
 	});
 
 	it("getTargetColorMap keeps the newest color after a palette change (last entry wins)", async () => {
