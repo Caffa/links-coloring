@@ -46,7 +46,6 @@ Dec 8 evaluation round (commits 3932ddf FIX + 4e18a88 CHORE — now master tip, 
 Next: DevTools DOM check whether the DH highlight span is an ancestor of the glyph — that decides the scoped `--lc-ind-bg` tint (currently shelved, user taking a break).
 
 https://discord.com/channels/1486966847810043924/1579425186032123914
-
 ### 2026-12-07 — Fix: scroll churn eliminated + WCAG 4.5:1 contrast floor
 
 Two intertwined defect classes fixed in one round (commits 4687a80 FIX, 8966503 DOCS, 460d2e6 TEST; all pushed). Scroll churn: the indicator backfill/refresh chain was dispatching whole-app rebuilds — empty `dispatch{}` to every editor plus `workspace.updateOptions()`, observer teardown/rebuild, and recolors — while the MutationObserver watched `class` even though the plugin itself writes classes (a self-feeding loop), and CM6 rebuilt decorations on every `viewportChanged` with proximity colors computed over visible ranges only, so shades flipped mid-scroll and node replacement re-anchored scroll position. Fixes: a `decorationsEquivalent` diff-guard using Decoration.eq content comparison (pitfall learned: static `RangeSet.eq` is NOT a safe shortcut), a per-view full-document repair cache with changed-range interception (`update.changes` composed coords) plus `mapPos` remapping, an `isPluginOnlyClassChange` observer skip, and a `refreshViews` flag split so indicator refresh waves no longer trigger `updateOptions`/reobserve; stray mobile `console.log` calls removed. Contrast: the proximity ladder is retuned hue-dominant (±14–28° hue, lightness capped at ±5, was ±24), `applyAggressiveVariant` now uses base-anchored ±3 lightness noise instead of re-pinning to the band midpoint, and a new `ensureContrast` enforces WCAG 4.5:1 against the stock dark (#1e1e1e) / light (#ffffff) backgrounds on base colors (conformBase, repair on AND off), ladder rungs (rejection plus graceful fallback), and the partial-link paint path — which also means unclosed `[[` wikilinks paint again, via a no-cache path excluded from the repair set (regression plus per-keystroke rescan fixed). 12 new contract tests bring the suite to 182/182; build green, eslint baseline unchanged. Investigation memo: `research/link-color-scroll/investigation.md`. Deployed to Novel-Writing + ZettelPublish (manifest 2.1.1). Conscious limitations from this round are listed in the Gotchas section above.
@@ -54,3 +53,51 @@ Two intertwined defect classes fixed in one round (commits 4687a80 FIX, 8966503 
 Next: merge `feat/link-gender-indicators` to master; follow-ups tracked in Gotchas (computed-background theme detection, package.json/manifest version mismatch).
 
 https://discord.com/channels/1486966847810043924/1579406364306968760
+
+### 2026-12-07 — Mobile confirmed working; README documents per-device enablement
+
+The user verified on-device that mobile link coloring works in both Live Preview and reading mode — the earlier "stale mobile build" worry was not the cause. The actual explanation: Obsidian community-plugin enablement is per-device, so the synced plugin had arrived disabled on the phone; enabling it in Settings → Community plugins fixed it. README updated (commit 58e78aa): a Mobile bullet under Features, plus a Note covering the per-device enablement gotcha and v2.1.1's instant repaint behavior. Net result: this branch's mobile fixes (dispatch on mobile + the `:has()` CSS split) plus per-device enablement mean mobile is fully working.
+
+Next: merge `feat/link-gender-indicators` to master.
+
+https://discord.com/channels/1486966847810043924/1579329787254669434
+
+### 2026-12-07 — Fix: reroll now repaints every Live Preview view
+
+Diagnosed the user-reported reroll bug: shuffling colors repainted only the first Live Preview pane while other panes stayed stale until a keypress — root cause was module-level "last painted" sentinels consumed by the first CodeMirror view's `update()` after an empty `dispatch({})`. Commit 97d6e1b replaced them with per-view-instance paint tracking, bumped `colorResetGeneration` in `resetColorState` so "Reset color cache" still repaints everything, removed the mobile dispatch skip, and switched `iterateRootLeaves` → `iterateAllLeaves` so popouts repaint too; gender-indicator markers no longer go stale in background tabs. Same session: split the `styles.css` `:has()` rule so pre-15.4 WebKit engines keep the mobile inherit fix (dbee79d), bumped the version to 2.1.1 to help diagnose stale mobile builds (89c879c), added 4 regression tests (162/162 pass, lint unchanged), and deployed via `sendToNovelVault.sh`. Known remaining risk, documented but not fixed: Obsidian Sync excludes `.obsidian/plugins` by default, so a phone may still run a stale pre-October build with no link colors at all; a hidden mobile-diagnostics command was considered and deferred.
+
+Next: merge `feat/link-gender-indicators` to master; decide on the mobile-diagnostics command.
+
+https://discord.com/channels/1486966847810043924/1579329787254669434
+
+### 2026-12-05 — Feature: gender-glyph link indicators
+
+New "Indicators" feature on branch `feat/link-gender-indicators` (11 commits pushed to origin): links resolving to files whose basename matches configured prefixes (default `Char - `) get a glyph before them — default ❀ female / ⚔ male, with presets, custom characters, and a kanji 女/男 option — based on the target file's `gender` frontmatter or a Dataview inline field (`gender:: Female`). New `src/indicators.ts` (pure core) and `src/indicators-adapter.ts` (link→file resolution, frontmatter-first then body-regex backfill into an LRU cache, generation-guarded invalidation, ≤4-concurrent backfill pump with rejection drain, CSS custom-props glyph injection instead of `<style>` tags); the renderers mark carrier spans, the editor rebuild predicate gained an indicator-revision term, and settings gained an "Indicators" group. Reviewed twice (9 issues found and fixed, incl. a conditional blocker on the CM6 rebuild predicate — commits 8c103db, 31666ba, 094225a); 158/158 tests pass; built and deployed to the Novel-Writing and ZettelPublish vaults. Research memos committed: `research/non-color-indicators-prep-2026-12-05.md` and `research/novel-vault-link-metadata.md`. Not yet merged to master and not visually QA'd in Obsidian.
+
+Next: merge `feat/link-gender-indicators` to master.
+
+https://discord.com/channels/1486966847810043924/1578692306117066903
+
+### 2026-12-05 — Perf fix: deterministic round-robin replaces maximin fallback
+
+Replaced the maximin scan in the exhausted-ladder branch of `repairPageColors` with a deterministic O(1) round-robin over [base, ...ladder], indexed by a per-base counter of earlier exhausted assignments (repeats only after a full cycle). On a 1000-target collision-dense page this dropped whole-container repair from ~2 s to ~45 ms. New tests pin determinism and cycle order, plus coverage/pool/duplicate assertions (106/106 pass). Same commit also fixed a broken `eslint.config.mts` plugin declaration (the obsidianmd override wasn't resolvable by eslint 9 at HEAD before this) and added a known-limitation line to README Notes: Live Preview repairs only the visible viewport, so shades can flip while scrolling very collision-dense pages; reading view always repairs the whole page. Commit 39e7839. (Note: the earlier prototype entry's "maximin fallback" wording described the original design, superseded here.)
+
+Next: runtime-test the two renderers against a real vault page, consider patching nord and perceptual_no_neon to clear the ΔE00 10 floor.
+
+https://discord.com/channels/1486966847810043924/1578663097672007831
+
+### 2026-12-05 — Prototype: per-page collision repair shipped
+
+Implemented the memo's Rank 1: on every page render, unique targets are walked in document order and any later link whose color would sit under the ΔE00 floor vs an already-assigned color is shifted to the nearest precomputed variant of its base (maximin fallback once a ladder exhausts). New `src/color-distance.ts` (hand-rolled sRGB→CIELAB + CIEDE2000, validated against Sharma test vectors; the brief's pair-4 quote had a typo — published b1 is -84.2814, verified against culori) and `src/page-repair.ts` (variant ladders cached per base hex; pure, deterministic repair). Settings add a repair toggle and a ΔE00 floor slider (default 12, clamp 6–20). Both renderers wired: reading view colors from one repair map; Live Preview records canonical base colors only (variants are display-only, typing never pins cache entries). `resetColorState`, theme changes, hash-mode changes, and unload clear the repair caches. 105/105 tests pass (22 new), build clean, api-perf bench unchanged (warm p50 0.625µs), sendToNovelVault deployed. Commits a9e4432, 16cae53, 00ec637, 0b383c0.
+
+Next: runtime-test the two renderers against a real vault page (wiring is typechecked and traced but has no DOM/CM6-level test), consider patching nord and perceptual_no_neon to clear the ΔE00 10 floor.
+
+https://discord.com/channels/1486966847810043924/1578663097672007831
+
+### 2026-12-05 — Research memo on perceptual link-color thresholds
+
+Analyzed the plugin's color-computation performance and collision-avoidance behavior, then committed a research memo (`research/perceptual-link-color-distinctness-2026-12-05.md`, commit 6dabf97). It covers CIEDE2000 thresholds (ΔE00 ≥ 10 floor for adjacent link text), an OKLab search metric, birthday-collision math for hash→palette assignment, and three ranked algorithm proposals. It also flags two palette defects: nord's worst pair is ΔE00 6.9 and perceptual_no_neon is 9.3, both under the floor. No source code changed.
+
+Next: prototype the top-ranked proposal (two-tier stable base + per-page repair pass) and patch nord and perceptual_no_neon to clear the ΔE00 10 floor.
+
+https://discord.com/channels/1486966847810043924/1578663097672007831
