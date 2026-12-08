@@ -386,7 +386,6 @@ a.cm-underline:has(+ .consistent-link-alias) {
 
 .lc-ind-f::before,
 .lc-ind-m::before {
-    font-size: 0.55em;
     opacity: 0.7;
     margin-right: 0.1em;
     display: inline-block;
@@ -396,9 +395,14 @@ a.cm-underline:has(+ .consistent-link-alias) {
     -webkit-text-fill-color: currentColor;
 }
 
-/* ❀ scaled ~2× per user request (previously optical-weight equalization). */
+/* ❀ 1.15em — user-picked size between the previous 1.3em and the tested 1.04em. */
 .lc-ind-f::before {
-    font-size: 1.3em;
+    font-size: 1.15em;
+}
+
+/* ⚔ 0.80em — user-picked; text-presentation sword reads optically smaller than its em box. */
+.lc-ind-m::before {
+    font-size: 0.80em;
 }
 
 /* Opt-in: paint the glyph with a Dynamic Highlights-style background so it

@@ -453,9 +453,23 @@ export class IndicatorAdapter {
 		return style ?? undefined;
 	}
 
+	/**
+	 * Wrap a glyph for emission as a CSS `content` string. Backslashes and
+	 * double quotes are escaped for the quoted content value.
+	 *
+	 * On macOS the plain ⚔ (U+2694) is absent from the configured text fonts,
+	 * so Obsidian's renderer falls back to Apple Color Emoji, which paints the
+	 * glyph gold and ignores `color` / `-webkit-text-fill-color`. Appending
+	 * U+FE0E (VARIATION SELECTOR-15) forces TEXT presentation, making the
+	 * glyph monochrome so it follows the link colour set by our inline styles.
+	 * The guard keeps an already-normalized value from being doubled.
+	 */
 	private contentValue(glyph: string): string {
 		const escaped = glyph.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-		return escaped.length > 0 ? `"${escaped}"` : "none";
+		const normalized = escaped.length > 0 && !escaped.includes("\uFE0E")
+			? `${escaped}\uFE0E`
+			: escaped;
+		return normalized.length > 0 ? `"${normalized}"` : "none";
 	}
 
 	// --- tiny window-free debounce (the shared util couples to window.setTimeout) ---

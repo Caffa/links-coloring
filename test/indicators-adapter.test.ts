@@ -538,3 +538,45 @@ describe("IndicatorAdapter settings and lifecycle", () => {
 		expect(classes.has("lc-ind-m")).toBe(false);
 	});
 });
+
+describe("IndicatorAdapter glyph properties (body style)", () => {
+	const VS15 = "\uFE0E";
+
+	beforeEach(() => {
+		// @ts-expect-error - minimal document stub for unit tests
+		global.document = {
+			body: {
+				style: {
+					setProperty: vi.fn(),
+					removeProperty: vi.fn(),
+				},
+			},
+		};
+	});
+
+	afterEach(() => {
+		// @ts-expect-error
+		delete global.document;
+		vi.restoreAllMocks();
+	});
+
+	it("appends VS15 to a plain sword glyph in --lc-ind-m", () => {
+		const host = new FakeHost();
+		host.settings.indicatorMaleGlyph = "⚔";
+		const style = (
+			global.document as { body: { style: Record<string, ReturnType<typeof vi.fn>> } }
+		).body.style;
+		makeAdapter(host);
+		expect(style.setProperty).toHaveBeenCalledWith("--lc-ind-m", `"⚔${VS15}"`);
+	});
+
+	it("does not double VS15 when the glyph already contains it", () => {
+		const host = new FakeHost();
+		host.settings.indicatorMaleGlyph = `⚔${VS15}`;
+		const style = (
+			global.document as { body: { style: Record<string, ReturnType<typeof vi.fn>> } }
+		).body.style;
+		makeAdapter(host);
+		expect(style.setProperty).toHaveBeenCalledWith("--lc-ind-m", `"⚔${VS15}"`);
+	});
+});
