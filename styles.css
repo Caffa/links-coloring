@@ -389,14 +389,16 @@ a.cm-underline:has(+ .consistent-link-alias) {
     font-size: 0.55em;
     opacity: 0.7;
     margin-right: 0.1em;
-    vertical-align: baseline;
+    display: inline-block;
+    line-height: 1;
+    vertical-align: middle;
     color: inherit;
     -webkit-text-fill-color: currentColor;
 }
 
-/* ❀ covers less of its em-box than ⚔; the larger size equalizes optical weight. */
+/* ❀ scaled ~2× per user request (previously optical-weight equalization). */
 .lc-ind-f::before {
-    font-size: 0.68em;
+    font-size: 1.3em;
 }
 
 /* Opt-in: paint the glyph with a Dynamic Highlights-style background so it
