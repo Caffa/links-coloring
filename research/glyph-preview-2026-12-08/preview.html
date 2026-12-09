@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Glyph styling preview — links-coloring</title>
+<style>
+  /* Theme approximations: Ayu Light CSS unavailable on disk; bg/text are approximate Ayu Light values. */
+  :root {
+    /* Fix for the shipped bug: Obsidian sets --lc-ind-f/m on <body> from settings;
+       a standalone page never did, so content: var(--lc-ind-f, none) rendered nothing.
+       Here we define them on :root, with VS15 (U+FE0E) forcing TEXT presentation
+       so the glyphs inherit the link colour instead of falling back to emoji gold. */
+    --lc-ind-f: "❀︎";
+    --lc-ind-m: "⚔︎";
+  }
+  body {
+    background: #fafafa;
+    color: #575f6e;
+    font-family: Merienda, "iA Writer Quattro V", Spectral, "Yrsa eBook", OpenDyslexic, "Exo 2", "Literata eBook", Montserrat, "Apple Color Emoji", sans-serif;
+    font-size: 18px;
+    line-height: 1.5;
+    margin: 2rem auto;
+    max-width: 80ch;
+    padding: 0 1rem;
+  }
+  h1 { font-size: 1.1rem; color: #575f6e; margin-bottom: 1rem; }
+  .intro { font-size: 0.9rem; color: #9aa0a6; margin-bottom: 2rem; max-width: 70ch; }
+  .glyph-row { margin: 1.4rem 0; padding: 0.6rem 0; border-bottom: 1px solid #e5e7eb; }
+  .label { display: block; font-size: 0.78rem; color: #9aa0a6; margin-bottom: 0.35rem; font-family: ui-monospace, monospace; }
+  .line { margin: 0; }
+  a.lc-ind-f, a.lc-ind-m { color: #6b5cc9; -webkit-text-fill-color: #6b5cc9; text-decoration: none; }
+  /* ---------- exact plugin CSS: Gender indicator markers (styles.css) ---------- */
+  .lc-ind-f::before {
+    content: var(--lc-ind-f, none);
+  }
+  .lc-ind-m::before {
+    content: var(--lc-ind-m, none);
+  }
+  .lc-ind-f::before,
+  .lc-ind-m::before {
+    font-size: 0.55em;
+    opacity: 0.7;
+    margin-right: 0.1em;
+    display: inline-block;
+    line-height: 1;
+    vertical-align: middle;
+    color: inherit;
+    -webkit-text-fill-color: currentColor;
+  }
+  /* ❀ scaled ~2x per user request (previously optical-weight equalization). */
+  .lc-ind-f::before {
+    font-size: 1.3em;
+  }
+  /* ---------- variant parameterization layer ---------- */
+  .glyph-row .lc-ind-f::before {
+    font-size: var(--gv-f-size, 1.3em);
+    vertical-align: var(--gv-f-va, middle);
+  }
+  .glyph-row .lc-ind-m::before {
+    font-size: var(--gv-m-size, 0.55em);
+    vertical-align: var(--gv-m-va, middle);
+  }
+  /* R0 only: force the sword glyph to Apple Color Emoji (pre-fix gold look). */
+  .glyph-row.r0 .lc-ind-m::before {
+    font-family: "Apple Color Emoji";
+  }
+</style>
+</head>
+<body>
+  <!-- Values derived:
+       1. Glyph CSS copied verbatim from styles.css "Gender indicator markers"; glyph chars from settings-data.ts (indicatorFemaleGlyph "❀", indicatorMaleGlyph "⚔").
+       2. Ayu Light theme CSS not present on disk -> bg #fafafa and text #575f6e are approximations.
+       3. Font stack/size/line-height from project spec; link color approximated as calm indigo #6b5cc9.
+       4. vertical-align positive offsets are BASELINE offsets, approximated (middle ~= baseline + ~0.13em at 1.04em); "≈" marks web-boxed guesses, not measured values.
+       5. Text vs emoji presentation: ❀ (U+2740) defaults to TEXT presentation -> colourable via currentColor; ⚔ (U+2694) defaults to EMOJI presentation -> falls back to Apple Color Emoji (gold) and ignores color. Appending U+FE0E (VS15) forces text presentation so the sword inherits the link colour. R0 shows the pre-fix state (gold sword + colourable flower); every other row applies VS15 to BOTH glyphs.
+       6. Mock/preview only: file left untracked; no plugin files changed. -->
+  <h1>Glyph styling comparison</h1>
+  <p class="intro">Editor-like preview of gender-indicator glyph variants. One sentence per row; both ❀ and ⚔ visible. Link colour #6b5cc9 (approx).</p>
+
+  <section class="glyph-row r0" style="--gv-f-size:1.3em; --gv-f-va:middle; --gv-m-size:0.55em; --gv-m-va:middle; --lc-ind-f:'❀'; --lc-ind-m:'⚔';">
+    <span class="label">R0 · current 1.3em / 0.55em — sword as Apple-Color-Emoji (like Obsidian today): gold, does not follow link colour</span>
+    <p class="line">“She glanced at <a class="lc-ind-f consistent-link-target" href="#">Nara</a>, and <a class="lc-ind-m consistent-link-target" href="#">Kael</a> raised the sword.”</p>
+  </section>
+
+  <section class="glyph-row" style="--gv-f-size:1.04em; --gv-f-va:middle; --gv-m-size:0.61em; --gv-m-va:middle; --lc-ind-f:'❀︎'; --lc-ind-m:'⚔︎';">
+    <span class="label">V1 · flower 1.04em (80%) + sword 0.61em (+10%), both text-presentation (⚔︎)</span>
+    <p class="line">“She glanced at <a class="lc-ind-f consistent-link-target" href="#">Nara</a>, and <a class="lc-ind-m consistent-link-target" href="#">Kael</a> raised the sword.”</p>
+  </section>
+
+  <section class="glyph-row" style="--gv-f-size:1.04em; --gv-f-va:0.20em; --gv-m-size:0.61em; --gv-m-va:middle; --lc-ind-f:'❀︎'; --lc-ind-m:'⚔︎';">
+    <span class="label">V2 · flower 1.04em · lift ≈ middle +0.10em (vertical-align: 0.20em) · sword 0.61em middle</span>
+    <p class="line">“She glanced at <a class="lc-ind-f consistent-link-target" href="#">Nara</a>, and <a class="lc-ind-m consistent-link-target" href="#">Kael</a> raised the sword.”</p>
+  </section>
+
+  <section class="glyph-row" style="--gv-f-size:1.04em; --gv-f-va:0.30em; --gv-m-size:0.61em; --gv-m-va:middle; --lc-ind-f:'❀︎'; --lc-ind-m:'⚔︎';">
+    <span class="label">V3 · flower 1.04em · lift more ≈ +0.20em (vertical-align: 0.30em) · sword 0.61em middle</span>
+    <p class="line">“She glanced at <a class="lc-ind-f consistent-link-target" href="#">Nara</a>, and <a class="lc-ind-m consistent-link-target" href="#">Kael</a> raised the sword.”</p>
+  </section>
+
+  <section class="glyph-row" style="--gv-f-size:0.95em; --gv-f-va:0.20em; --gv-m-size:0.61em; --gv-m-va:middle; --lc-ind-f:'❀︎'; --lc-ind-m:'⚔︎';">
+    <span class="label">V4 · flower 0.95em (75%) · lift ≈ +0.10em (vertical-align: 0.20em) · sword 0.61em</span>
+    <p class="line">“She glanced at <a class="lc-ind-f consistent-link-target" href="#">Nara</a>, and <a class="lc-ind-m consistent-link-target" href="#">Kael</a> raised the sword.”</p>
+  </section>
+
+  <section class="glyph-row" style="--gv-f-size:1.04em; --gv-f-va:0.20em; --gv-m-size:0.61em; --gv-m-va:middle; --lc-ind-f:'❀︎'; --lc-ind-m:'⚔︎';">
+    <span class="label">V5 · flower 1.04em (centred) · ⚔︎ sword text-presentation (the fix candidate) 0.61em</span>
+    <p class="line">“She glanced at <a class="lc-ind-f consistent-link-target" href="#">Nara</a>, and <a class="lc-ind-m consistent-link-target" href="#">Kael</a> raised the sword.”</p>
+  </section>
+
+  <section class="glyph-row" style="--gv-f-size:1.04em; --gv-f-va:0.20em; --gv-m-size:0.61em; --gv-m-va:middle; --lc-ind-f:'❀︎'; --lc-ind-m:'♂︎';">
+    <span class="label">V6 · flower 1.04em (centred) · ♂︎ male sign 0.61em</span>
+    <p class="line">“She glanced at <a class="lc-ind-f consistent-link-target" href="#">Nara</a>, and <a class="lc-ind-m consistent-link-target" href="#">Kael</a> raised the sword.”</p>
+  </section>
+
+  <section class="glyph-row" style="--gv-f-size:1.04em; --gv-f-va:0.20em; --gv-m-size:0.61em; --gv-m-va:middle; --lc-ind-f:'❀︎'; --lc-ind-m:'♞︎';">
+    <span class="label">V7 · flower 1.04em (centred) · ♞︎ knight chess 0.61em</span>
+    <p class="line">“She glanced at <a class="lc-ind-f consistent-link-target" href="#">Nara</a>, and <a class="lc-ind-m consistent-link-target" href="#">Kael</a> raised the sword.”</p>
+  </section>
+
+</body>
+</html>
