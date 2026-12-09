@@ -401,9 +401,10 @@ a.cm-underline:has(+ .consistent-link-alias) {
     transform: translateY(-0.05em); /* optical lift: middle sits slightly low */
 }
 
-/* ⚔ ~1.48em: ink-measured equalization — ⚔︎ ink covers 0.553 of em vs ❀ 0.711 (WebKit canvas measure, editor font stack), so 1.48 × 0.553 ≈ the flower's 1.15 × 0.711 visible ink. */
+/* ⚔ ~1.48em: ink-measured equalization — ⚔︎ ink covers 0.553 of em vs ❀ 0.711 (WebKit canvas measure, editor font stack), so 1.48 × 0.553 ≈ the flower's 1.15 × 0.711 visible ink. Lifted so its ink band equals the flower's; measured: ⚔︎ ink center sat 0.162em below ❀'s with both boxes middle-anchored. */
 .lc-ind-m::before {
     font-size: 1.48em;
+    transform: translateY(-0.11em);
 }
 
 /* Opt-in: paint the glyph with a Dynamic Highlights-style background so it
