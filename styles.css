@@ -398,11 +398,12 @@ a.cm-underline:has(+ .consistent-link-alias) {
 /* ❀ 1.15em — user-picked size between the previous 1.3em and the tested 1.04em. */
 .lc-ind-f::before {
     font-size: 1.15em;
+    transform: translateY(-0.05em); /* optical lift: middle sits slightly low */
 }
 
-/* ⚔ 0.80em — user-picked; text-presentation sword reads optically smaller than its em box. */
+/* ⚔ 1.04em — ~30% bigger than previous 0.80em so sword footprint approaches the flower's. */
 .lc-ind-m::before {
-    font-size: 0.80em;
+    font-size: 1.04em;
 }
 
 /* Opt-in: paint the glyph with a Dynamic Highlights-style background so it
