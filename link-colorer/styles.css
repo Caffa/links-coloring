@@ -401,9 +401,9 @@ a.cm-underline:has(+ .consistent-link-alias) {
     transform: translateY(-0.05em); /* optical lift: middle sits slightly low */
 }
 
-/* ⚔ 1.2em — user picked 1.2em (round 4; round-3 change was possibly not observed). Text-presentation sword glyph's ink covers only part of its em box, so it needs a larger em size to read proportionally with the 1.15em flower. */
+/* ⚔ ~1.48em: ink-measured equalization — ⚔︎ ink covers 0.553 of em vs ❀ 0.711 (WebKit canvas measure, editor font stack), so 1.48 × 0.553 ≈ the flower's 1.15 × 0.711 visible ink. */
 .lc-ind-m::before {
-    font-size: 1.20em;
+    font-size: 1.48em;
 }
 
 /* Opt-in: paint the glyph with a Dynamic Highlights-style background so it
