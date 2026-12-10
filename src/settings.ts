@@ -242,8 +242,8 @@ export class LinkColorSettingTab extends PluginSettingTab {
 					}),
 			);
 
-		// --- GROUP 4: INDICATORS ---
-		new Setting(containerEl).setName("Indicators").setHeading();
+		// --- GROUP 4: FICTION WRITING ---
+		new Setting(containerEl).setName("Fiction writing").setHeading();
 
 		new Setting(containerEl)
 			.setName("Enable gender indicators")
@@ -257,101 +257,104 @@ export class LinkColorSettingTab extends PluginSettingTab {
 						this.plugin.settings.indicatorsEnabled = value;
 						await this.plugin.saveSettings();
 						await this.plugin.forceViewUpdate();
+						this.display();
 					}),
 			);
 
-		new Setting(containerEl)
-			.setName("Glyph style")
-			.setDesc(
-				"Preset glyph pairs. Choosing a preset fills the two glyph fields below; Custom keeps your own values.",
-			)
-			.addDropdown((dropdown) => {
-				const options: Array<[IndicatorGlyphStyleId, string]> = [
-					["glyphs", "❀ / ⚔"],
-					["cjk", "女 / 男"],
-					["custom", "Custom"],
-				];
-				options.forEach(([value, label]) => dropdown.addOption(value, label));
-				dropdown
-					.setValue(this.plugin.settings.indicatorGlyphStyle)
-					.onChange(async (value) => {
-						const style = value as IndicatorGlyphStyleId;
-						this.plugin.settings.indicatorGlyphStyle = style;
-						const preset =
-							style !== "custom" ? INDICATOR_GLYPH_PRESETS[style] : null;
-						if (preset) {
-							this.plugin.settings.indicatorFemaleGlyph = preset.female;
-							this.plugin.settings.indicatorMaleGlyph = preset.male;
-						}
-						await this.plugin.saveSettings();
-						if (preset) this.display();
-					});
-			});
+		if (this.plugin.settings.indicatorsEnabled) {
+			new Setting(containerEl)
+				.setName("Glyph style")
+				.setDesc(
+					"Preset glyph pairs. Choosing a preset fills the two glyph fields below; Custom keeps your own values.",
+				)
+				.addDropdown((dropdown) => {
+					const options: Array<[IndicatorGlyphStyleId, string]> = [
+						["glyphs", "❀ / ⚔"],
+						["cjk", "女 / 男"],
+						["custom", "Custom"],
+					];
+					options.forEach(([value, label]) => dropdown.addOption(value, label));
+					dropdown
+						.setValue(this.plugin.settings.indicatorGlyphStyle)
+						.onChange(async (value) => {
+							const style = value as IndicatorGlyphStyleId;
+							this.plugin.settings.indicatorGlyphStyle = style;
+							const preset =
+								style !== "custom" ? INDICATOR_GLYPH_PRESETS[style] : null;
+							if (preset) {
+								this.plugin.settings.indicatorFemaleGlyph = preset.female;
+								this.plugin.settings.indicatorMaleGlyph = preset.male;
+							}
+							await this.plugin.saveSettings();
+							if (preset) this.display();
+						});
+				});
 
-		new Setting(containerEl)
-			.setName("Female glyph")
-			.setDesc("Rendered before links to notes whose gender normalizes to female.")
-			.addText((text) =>
-				text
-					.setPlaceholder("❀")
-					.setValue(this.plugin.settings.indicatorFemaleGlyph)
-					.onChange(async (value) => {
-						this.plugin.settings.indicatorFemaleGlyph = value;
-						// Editing a glyph field means the preset no longer describes it.
-						this.plugin.settings.indicatorGlyphStyle = "custom";
-						await this.plugin.saveSettings();
-					}),
-			);
+			new Setting(containerEl)
+				.setName("Female glyph")
+				.setDesc("Rendered before links to notes whose gender normalizes to female.")
+				.addText((text) =>
+					text
+						.setPlaceholder("❀")
+						.setValue(this.plugin.settings.indicatorFemaleGlyph)
+						.onChange(async (value) => {
+							this.plugin.settings.indicatorFemaleGlyph = value;
+							// Editing a glyph field means the preset no longer describes it.
+							this.plugin.settings.indicatorGlyphStyle = "custom";
+							await this.plugin.saveSettings();
+						}),
+				);
 
-		new Setting(containerEl)
-			.setName("Male glyph")
-			.setDesc("Rendered before links to notes whose gender normalizes to male.")
-			.addText((text) =>
-				text
-					.setPlaceholder("⚔")
-					.setValue(this.plugin.settings.indicatorMaleGlyph)
-					.onChange(async (value) => {
-						this.plugin.settings.indicatorMaleGlyph = value;
-						// Editing a glyph field means the preset no longer describes it.
-						this.plugin.settings.indicatorGlyphStyle = "custom";
-						await this.plugin.saveSettings();
-					}),
-			);
+			new Setting(containerEl)
+				.setName("Male glyph")
+				.setDesc("Rendered before links to notes whose gender normalizes to male.")
+				.addText((text) =>
+					text
+						.setPlaceholder("⚔")
+						.setValue(this.plugin.settings.indicatorMaleGlyph)
+						.onChange(async (value) => {
+							this.plugin.settings.indicatorMaleGlyph = value;
+							// Editing a glyph field means the preset no longer describes it.
+							this.plugin.settings.indicatorGlyphStyle = "custom";
+							await this.plugin.saveSettings();
+						}),
+				);
 
-		new Setting(containerEl)
-			.setName("Qualifying filename prefixes")
-			.setDesc(
-				'Comma-separated, case-insensitive. Matching is on the target file\'s basename ' +
-				'(path-inclusive prefixes are not needed), e.g. "Char - " qualifies ' +
-				'[[Char - X]] anywhere in the vault. Notes without the field, with ' +
-				'unknown gender values, or outside the prefixes stay unmarked.',
-			)
-			.addText((text) =>
-				text
-					.setPlaceholder("Char - , World Group - ")
-					.setValue(this.plugin.settings.indicatorPrefixes)
-					.onChange(async (value) => {
-						this.plugin.settings.indicatorPrefixes = value;
-						// saveSettings already syncs the adapter (cache reset) and
-						// triggers the view updates; no per-keystroke force needed.
-						await this.plugin.saveSettings();
-					}),
-			);
+			new Setting(containerEl)
+				.setName("Qualifying filename prefixes")
+				.setDesc(
+					'Comma-separated, case-insensitive. Matching is on the target file\'s basename ' +
+					'(path-inclusive prefixes are not needed), e.g. "Char - " qualifies ' +
+					'[[Char - X]] anywhere in the vault. Notes without the field, with ' +
+					'unknown gender values, or outside the prefixes stay unmarked.',
+				)
+				.addText((text) =>
+					text
+						.setPlaceholder("Char - , World Group - ")
+						.setValue(this.plugin.settings.indicatorPrefixes)
+						.onChange(async (value) => {
+							this.plugin.settings.indicatorPrefixes = value;
+							// saveSettings already syncs the adapter (cache reset) and
+							// triggers the view updates; no per-keystroke force needed.
+							await this.plugin.saveSettings();
+						}),
+				);
 
-		new Setting(containerEl)
-			.setName("Gender field key")
-			.setDesc(
-				'Metadata key read from the target note, e.g. "gender" reads "gender:: Female" inline fields (and the same-named YAML frontmatter key when present).',
-			)
-			.addText((text) =>
-				text
-					.setPlaceholder("gender")
-					.setValue(this.plugin.settings.indicatorKey)
-					.onChange(async (value) => {
-						this.plugin.settings.indicatorKey = value;
-						await this.plugin.saveSettings();
-					}),
-			);
+			new Setting(containerEl)
+				.setName("Gender field key")
+				.setDesc(
+					'Metadata key read from the target note, e.g. "gender" reads "gender:: Female" inline fields (and the same-named YAML frontmatter key when present).',
+				)
+				.addText((text) =>
+					text
+						.setPlaceholder("gender")
+						.setValue(this.plugin.settings.indicatorKey)
+						.onChange(async (value) => {
+							this.plugin.settings.indicatorKey = value;
+							await this.plugin.saveSettings();
+						}),
+				);
+		}
 
 		// --- GROUP 5: STATISTICS ---
 		new Setting(containerEl).setName("Statistics").setHeading();
