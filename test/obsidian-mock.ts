@@ -10,6 +10,10 @@
 export class Plugin {
 	app: unknown;
 	manifest: unknown;
+	// Captured markdown post-processor callbacks: registerMarkdownPostProcessor
+	// stores them here so tests can drive the reading-view coloring pass
+	// (main.ts colorLinksInElement) directly.
+	markdownPostProcessors: Array<(el: unknown, ctx: unknown) => void> = [];
 
 	constructor(app: unknown, manifest: unknown) {
 		this.app = app;
@@ -24,7 +28,9 @@ export class Plugin {
 
 	registerEditorExtension(_extension: unknown): void {}
 
-	registerMarkdownPostProcessor(_cb: unknown): void {}
+	registerMarkdownPostProcessor(cb: unknown): void {
+		this.markdownPostProcessors.push(cb as (el: unknown, ctx: unknown) => void);
+	}
 
 	registerDomEvent(_target: unknown, _type: string, _cb: unknown): void {}
 

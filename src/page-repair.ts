@@ -11,7 +11,7 @@
  * research/perceptual-link-color-distinctness-2026-12-05.md ("Rank 1: stable
  * base colour + deterministic per-page repair").
  *
- * Repaired variants are display-only: color caches keep base colors.
+ * Repaired variants are display-only: color caches keep WCAG-conformed base colors.
  */
 
 import {

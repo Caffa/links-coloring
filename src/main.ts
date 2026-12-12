@@ -47,7 +47,6 @@ import {
 } from "./performance-config";
 import { LimitedSet, debounce, perfTracker } from "./performance-config";
 import {
-	ensureContrast,
 	MIN_CONTRAST_RATIO,
 	THEME_BACKGROUNDS,
 	repairPageColors,
@@ -127,9 +126,10 @@ function colorLinksInElement(
 
 	// One repair pass per page: earlier targets keep their base color, later
 	// ones shift to a variant of their base when they sit within ΔE00 of an
-	// already-assigned color. Base colors and variants must both stay legible
-	// against the theme's note background: conformBase lifts/darkens every
-	// base before the walk, meetsContrast gates each repair variant.
+	// already-assigned color. getColor already returns WCAG-conformed base
+	// colors (conformance happens at color-computation time), so the walk
+	// starts from legible bases; meetsContrast gates each repair variant
+	// against the theme's note background.
 	const backgroundHex = THEME_BACKGROUNDS[isDarkMode ? "dark" : "light"];
 	const finalColors = repairPageColors(
 		targets,
@@ -138,7 +138,6 @@ function colorLinksInElement(
 			enabled: settings.pageCollisionRepair,
 			threshold: settings.repairDeltaEThreshold,
 			meetsContrast: (hex) => contrastRatio(hex, backgroundHex) >= MIN_CONTRAST_RATIO,
-			conformBase: (hex) => ensureContrast(hex, backgroundHex),
 		},
 	);
 
@@ -737,14 +736,16 @@ export default class LinkColorPlugin extends Plugin {
 	 * Zero-write color primitive for peer plugins (Phase 1 of the
 	 * link-colorer ↔ various-complements color-match plan).
 	 *
-	 * Cache hits return the exact color the renderer painted for this link
-	 * text; misses are computed deterministically from the text hash (what
-	 * Live Preview will paint first). Calls never mutate caches, usage stats,
-	 * or collision statistics — the same zero-write contract as the stable
-	 * public API object (getApi() / window.linkColorerApi), which this method
-	 * delegates to. Returns undefined (not null) for empty/whitespace text or
-	 * unloaded/disposed state, matching this method's `string | undefined`
-	 * signature.
+	 * Cache hits return the exact WCAG-conformed base color the renderer
+	 * started from for this link text — matching the on-screen color whenever
+	 * per-page ΔE00 collision repair did not shift the link locally on that
+	 * specific page. Misses are predicted deterministically from the text
+	 * hash (the conformed color Live Preview will paint first). Calls never
+	 * mutate caches, usage stats, or collision statistics — the same
+	 * zero-write contract as the stable public API object (getApi() /
+	 * window.linkColorerApi), which this method delegates to. Returns
+	 * undefined (not null) for empty/whitespace text or unloaded/disposed
+	 * state, matching this method's `string | undefined` signature.
 	 */
 	getColorForLinkText(text: string): string | undefined {
 		return this.getApi().getColorForLink(text) ?? undefined;
@@ -1942,9 +1943,9 @@ export function createLinkColorViewClass(
 						}
 					}
 				}
-				// Theme note background for the WCAG legibility conform: shared by
-				// the repair walk below and the partial-link paint path (which
-				// runs outside the cached map on every build).
+				// Theme note background for the WCAG gate on repair variants:
+				// base colors are already conformed by getColor at computation
+				// time, so only the walk's display variants are gated here.
 				const backgroundHex = THEME_BACKGROUNDS[isDarkMode ? "dark" : "light"];
 				if (!finalColors) {
 					const scan = scanDocumentLinkTargets(view.state.doc.toString());
@@ -1956,7 +1957,6 @@ export function createLinkColorViewClass(
 							threshold: plugin.settings.repairDeltaEThreshold,
 							meetsContrast: (hex) =>
 								contrastRatio(hex, backgroundHex) >= MIN_CONTRAST_RATIO,
-							conformBase: (hex) => ensureContrast(hex, backgroundHex),
 						},
 					);
 					this.repairMapCache = {
@@ -1978,15 +1978,12 @@ export function createLinkColorViewClass(
 					// Cached/repaired path first; partial (unclosed) link text
 					// misses the map (the full-doc scan only holds completed
 					// targets) and is painted per build from its current text:
-					// hash-palette base without pinning caches, then the same
-					// WCAG conform the repair walk applies to base colors.
+					// the uncached getColor already returns the WCAG-conformed
+					// base color without pinning caches.
 					let color = finalColors.get(deco.target);
 					if (!color) {
 						if (completedTargets.has(deco.target)) continue;
-						color = ensureContrast(
-							getColor(deco.target, plugin.settings, isDarkMode, false),
-							backgroundHex,
-						);
+						color = getColor(deco.target, plugin.settings, isDarkMode, false);
 					}
 					// Synchronous memo lookup (carriers only): a miss renders
 					// marker-free now and queues a batched async backfill

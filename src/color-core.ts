@@ -5,6 +5,12 @@
  * Also exposes side-effect-free helpers for the public API: cache lookups
  * return the exact on-screen color, and uncached computes predict what
  * Live Preview will paint first without touching caches or usage stats.
+ *
+ * Every computed color is WCAG-conformed against the theme's note background
+ * before it is cached or returned, so the caches, the public API, and the
+ * pre-repair renderer colors all match. Per-page ΔE00 collision repair
+ * variants remain display-only/page-local (see page-repair.ts): they never
+ * write back into these caches.
  */
 
 import { hashPhoneticIpa } from "./phonetic";
@@ -23,6 +29,7 @@ import {
 	PALETTES,
 } from "./settings-data";
 import { LRUCache } from "./lru-cache";
+import { ensureContrast, THEME_BACKGROUNDS } from "./page-repair";
 
 // Performance: Use LRU cache to prevent unbounded memory growth
 // Global text-to-color mapping to ensure consistent shading per text
@@ -50,6 +57,15 @@ export function incrementDarkModeRevision(): void {
 /** Reset the dark-mode revision (plugin unloaded). */
 export function resetDarkModeRevision(): void {
 	darkModeRevision = 0;
+}
+
+/**
+ * WCAG legibility conform against the theme's note background. Applied at
+ * color-computation time so the caches hold exactly the colors the renderer
+ * paints (before per-page ΔE00 repair) and the public API returns.
+ */
+function conformToBackground(color: string, isDarkMode: boolean): string {
+	return ensureContrast(color, THEME_BACKGROUNDS[isDarkMode ? "dark" : "light"]);
 }
 
 /**
@@ -159,14 +175,19 @@ export function getRandomColor(
 
 	const baseColor = colorList[bestIndex]!;
 
-	// 7. Apply Hue/Shade Adjustments (same as other modes)
+	// 7. Apply Hue/Shade Adjustments (same as other modes), then conform the
+	// result against the theme background so the cached color is the exact
+	// color the renderer (pre-repair) and the public API see.
 	const variantSeed = djb2Hash(cleaned + "|v", seed);
-	const finalColor = applyAggressiveVariant(
-		baseColor,
-		variantSeed,
-		currentUsageCount,
+	const finalColor = conformToBackground(
+		applyAggressiveVariant(
+			baseColor,
+			variantSeed,
+			currentUsageCount,
+			isDarkMode,
+			settings,
+		),
 		isDarkMode,
-		settings,
 	);
 
 	// Store palette index for collision statistics (use textKey for consistency)
@@ -198,7 +219,10 @@ export function computeRandomColorWithoutCaching(
 	const baseColor = colorList[paletteIndex]!;
 
 	const variantSeed = djb2Hash(cleaned + "|v", seed);
-	const color = applyAggressiveVariant(baseColor, variantSeed, 0, isDarkMode, settings);
+	const color = conformToBackground(
+		applyAggressiveVariant(baseColor, variantSeed, 0, isDarkMode, settings),
+		isDarkMode,
+	);
 	return { color, paletteIndex };
 }
 
@@ -243,7 +267,10 @@ export function computeColorWithoutCaching(
 	const baseColor = colorList[paletteIndex]!;
 
 	const variantSeed = djb2Hash(cleaned + "|v", seed);
-	const color = applyAggressiveVariant(baseColor, variantSeed, 0, isDarkMode, settings);
+	const color = conformToBackground(
+		applyAggressiveVariant(baseColor, variantSeed, 0, isDarkMode, settings),
+		isDarkMode,
+	);
 	return { color, paletteIndex };
 }
 
@@ -334,13 +361,18 @@ export function getColor(
 	// 7. Variant Seed
 	const variantSeed = djb2Hash(cleaned + "|v", seed);
 
-	// 8. Apply Aggressive Variant
-	const finalColor = applyAggressiveVariant(
-		baseColor,
-		variantSeed,
-		currentUsageCount,
+	// 8. Apply Aggressive Variant, then conform the result against the theme
+	// background so the cached color is the exact color the renderer
+	// (pre-repair) and the public API see.
+	const finalColor = conformToBackground(
+		applyAggressiveVariant(
+			baseColor,
+			variantSeed,
+			currentUsageCount,
+			isDarkMode,
+			settings,
+		),
 		isDarkMode,
-		settings,
 	);
 
 	textColorMap.set(textKey, finalColor);

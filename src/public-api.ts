@@ -1,9 +1,12 @@
 /**
  * Stable public API for other Obsidian plugins.
  *
- * Reads are side-effect free: cache hits return the exact on-screen color;
- * misses are computed deterministically from the text hash (what Live Preview
- * will paint first) without touching caches, usage stats, or collision stats.
+ * Reads are side-effect free: cache hits and cache-miss predictions both
+ * return the WCAG-conformed base color — matching the on-screen color except
+ * when per-page ΔE00 collision repair shifts a colliding link locally on a
+ * given page. Misses are computed deterministically from the text hash (what
+ * Live Preview will paint first) without touching caches, usage stats, or
+ * collision stats.
  */
 
 import { extractLinkTextFromCacheKey } from "./collision-stats";
@@ -63,11 +66,13 @@ export interface LinkColorerApi {
 	/**
 	 * Return the hex color (#rrggbb) for this link text.
 	 *
-	 * Exact for links Link Colorer has already colored (cache hit). On a cache
-	 * miss, the color is computed deterministically from the text hash
+	 * Both cache hits and cache-miss predictions return the WCAG-conformed
+	 * base color — matching the on-screen color except when per-page ΔE00
+	 * collision repair shifts a colliding link locally on a given page. On a
+	 * cache miss, the color is computed deterministically from the text hash
 	 * (`hash % paletteSize`, no load balancing or usage dependency), matching
-	 * what Live Preview will paint first. API calls never mutate caches, usage
-	 * stats, or collision statistics.
+	 * what Live Preview will paint first. API calls never mutate caches,
+	 * usage stats, or collision statistics.
 	 *
 	 * Returns null for empty/whitespace input, missing settings, or any
 	 * unexpected failure.

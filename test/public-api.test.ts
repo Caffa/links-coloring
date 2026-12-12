@@ -3,9 +3,18 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createPublicApi, createStubApi, disposeApi, emitRecolorEvent, type LinkColorerApi } from "../src/public-api";
-import { DEFAULT_SETTINGS, type LinkColorSettings } from "../src/settings-data";
-import { buildCacheKey } from "../src/color-utils";
+import { DEFAULT_SETTINGS, type LinkColorSettings, PALETTES } from "../src/settings-data";
+import { applyAggressiveVariant, buildCacheKey, djb2Hash, hashStrictFull } from "../src/color-utils";
+import { contrastRatio } from "../src/color-distance";
 import {
+	ensureContrast,
+	MIN_CONTRAST_RATIO,
+	repairPageColors,
+	THEME_BACKGROUNDS,
+} from "../src/page-repair";
+import {
+	computeColorWithoutCaching,
+	computeRandomColorWithoutCaching,
 	getColor,
 	textColorMap,
 	colorUsageMap,
@@ -311,6 +320,284 @@ describe("public API", () => {
 		plugin.app.workspace.trigger("link-colorer:recolor", { reason: "settings" });
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		expect(resolved).toBe(true);
+	});
+});
+
+describe("WCAG conformance before caching", () => {
+	// Light band raised so the raw variant output fails 4.5:1 on white, while
+	// ensureContrast still reaches the floor without exhausting its shift cap
+	// (the pinned red slot #D50000 conforms by ~L45).
+	const CONFORM_SETTINGS: LinkColorSettings = {
+		...DEFAULT_SETTINGS,
+		palette: "vibrant",
+		ignorePrefix: false,
+		hashMode: "strict-full",
+		customSeed: 12345,
+		lightLightnessMin: 55,
+		lightLightnessMax: 60,
+	};
+	// Even higher band: green slot conforms by only ~L46-51, still far under
+	// 4.5:1 — ensureContrast's shift cap is exhausted there.
+	const CAP_SETTINGS: LinkColorSettings = {
+		...CONFORM_SETTINGS,
+		lightLightnessMin: 60,
+		lightLightnessMax: 65,
+	};
+	// Stock dark band; the pinned yellow slot #FFD740 already clears 4.5:1
+	// against the dark note background.
+	const DARK_PASS_SETTINGS: LinkColorSettings = {
+		...DEFAULT_SETTINGS,
+		palette: "vibrant",
+		ignorePrefix: false,
+		hashMode: "strict-full",
+		customSeed: 12345,
+	};
+
+	beforeEach(() => {
+		textColorMap.clear();
+		colorUsageMap.clear();
+		linkPaletteIndexMap.clear();
+		resetDarkModeRevision();
+	});
+
+	afterEach(() => {
+		clearDocument();
+	});
+
+	/** Pre-seed usage so `slot` is the unique least-used index (deterministic pick). */
+	function pinPaletteSlot(settings: LinkColorSettings, isDarkMode: boolean, slot: number): void {
+		const paletteSize = PALETTES[settings.palette]![isDarkMode ? "dark" : "light"].length;
+		for (let i = 0; i < paletteSize; i++) {
+			if (i === slot) continue;
+			colorUsageMap.set(
+				`${settings.palette}-${settings.hashMode}-${isDarkMode ? "dark" : "light"}-${settings.customSeed}-${i}`,
+				1,
+			);
+		}
+	}
+
+	/** Cache-key the renderer/API build for these settings (darkModeRevision 0). */
+	function expectedCacheKey(text: string, settings: LinkColorSettings, isDarkMode: boolean): string {
+		const cleaned = text.trim().toLowerCase();
+		const rangeKey = isDarkMode
+			? `${settings.darkSaturationMin}-${settings.darkSaturationMax}-${settings.darkLightnessMin}-${settings.darkLightnessMax}`
+			: `${settings.lightSaturationMin}-${settings.lightSaturationMax}-${settings.lightLightnessMin}-${settings.lightLightnessMax}`;
+		return buildCacheKey(
+			settings.palette,
+			isDarkMode,
+			0,
+			settings.customSeed,
+			rangeKey,
+			settings.hashMode,
+			cleaned,
+		);
+	}
+
+	/**
+	 * Raw (pre-conformance) variant color for `slot` at the given usage count.
+	 * The cached path reads the usage count AFTER selection has incremented
+	 * the pinned slot (0 → 1), so cached-path tests pass 1; the uncached
+	 * miss path always uses 0.
+	 */
+	function rawSlotColor(
+		text: string,
+		settings: LinkColorSettings,
+		isDarkMode: boolean,
+		slot: number,
+		usageCount: number,
+	): string {
+		const cleaned = text.trim().toLowerCase();
+		const colorList = PALETTES[settings.palette]![isDarkMode ? "dark" : "light"];
+		const variantSeed = djb2Hash(cleaned + "|v", settings.customSeed);
+		return applyAggressiveVariant(colorList[slot]!, variantSeed, usageCount, isDarkMode, settings);
+	}
+
+	it("caches the conformed color for a failing light-theme base (regular mode)", () => {
+		setDarkMode(false);
+		pinPaletteSlot(CONFORM_SETTINGS, false, 0); // vibrant.light[0] #D50000
+		const text = "Conform Me";
+		const raw = rawSlotColor(text, CONFORM_SETTINGS, false, 0, 1);
+		expect(contrastRatio(raw, THEME_BACKGROUNDS.light)).toBeLessThan(MIN_CONTRAST_RATIO);
+
+		const plugin = makePlugin(CONFORM_SETTINGS);
+		const api = createPublicApi(plugin);
+		const color = getColor(text, CONFORM_SETTINGS, false, true);
+		const conformed = ensureContrast(raw, THEME_BACKGROUNDS.light);
+		expect(color).toBe(conformed);
+		expect(color).not.toBe(raw);
+		expect(color).toBe(textColorMap.get(expectedCacheKey(text, CONFORM_SETTINGS, false)));
+		expect(color).toBe(api.getColorForLink(text));
+	});
+
+	it("caches the conformed color for a failing light-theme base (random mode)", () => {
+		setDarkMode(false);
+		const settings: LinkColorSettings = { ...CONFORM_SETTINGS, hashMode: "random" };
+		pinPaletteSlot(settings, false, 0);
+		const text = "Random Conform";
+		const raw = rawSlotColor(text, settings, false, 0, 1);
+		expect(contrastRatio(raw, THEME_BACKGROUNDS.light)).toBeLessThan(MIN_CONTRAST_RATIO);
+
+		const plugin = makePlugin(settings);
+		const api = createPublicApi(plugin);
+		const color = getColor(text, settings, false, true);
+		const conformed = ensureContrast(raw, THEME_BACKGROUNDS.light);
+		expect(color).toBe(conformed);
+		expect(color).not.toBe(raw);
+		expect(color).toBe(textColorMap.get(expectedCacheKey(text, settings, false)));
+		expect(color).toBe(api.getColorForLink(text));
+	});
+
+	it("public API predicts the conformed color on a cache miss (regular mode)", () => {
+		setDarkMode(false);
+		const plugin = makePlugin(CAP_SETTINGS);
+		const api = createPublicApi(plugin);
+		const text = "Uncached Peer";
+		const cleaned = text.toLowerCase();
+		// Cache-miss prediction uses the uncached path: hash % paletteSize,
+		// usageCount 0 — not the load-balanced selection.
+		const slot = Math.abs(hashStrictFull(cleaned, CAP_SETTINGS.customSeed)) % 8;
+		const raw = rawSlotColor(text, CAP_SETTINGS, false, slot, 0);
+		expect(contrastRatio(raw, THEME_BACKGROUNDS.light)).toBeLessThan(MIN_CONTRAST_RATIO);
+
+		const apiColor = api.getColorForLink(text);
+		expect(apiColor).toBe(ensureContrast(raw, THEME_BACKGROUNDS.light));
+		expect(apiColor).toBe(getColor(text, CAP_SETTINGS, false, false));
+		expect(apiColor).toBe(computeColorWithoutCaching(cleaned, CAP_SETTINGS, false, CAP_SETTINGS.customSeed).color);
+		// Zero-write contract preserved.
+		expect(textColorMap.size).toBe(0);
+		expect(linkPaletteIndexMap.size).toBe(0);
+		expect(colorUsageMap.size).toBe(0);
+	});
+
+	it("public API predicts the conformed color on a cache miss (random mode)", () => {
+		setDarkMode(false);
+		const settings: LinkColorSettings = { ...CAP_SETTINGS, hashMode: "random" };
+		const plugin = makePlugin(settings);
+		const api = createPublicApi(plugin);
+		const text = "Uncached Random";
+		const cleaned = text.toLowerCase();
+		const slot = Math.abs(djb2Hash(cleaned, settings.customSeed)) % 8;
+		const raw = rawSlotColor(text, settings, false, slot, 0);
+		expect(contrastRatio(raw, THEME_BACKGROUNDS.light)).toBeLessThan(MIN_CONTRAST_RATIO);
+
+		const apiColor = api.getColorForLink(text);
+		expect(apiColor).toBe(ensureContrast(raw, THEME_BACKGROUNDS.light));
+		expect(apiColor).toBe(getColor(text, settings, false, false));
+		expect(apiColor).toBe(computeRandomColorWithoutCaching(cleaned, settings, false, settings.customSeed).color);
+		expect(textColorMap.size).toBe(0);
+		expect(linkPaletteIndexMap.size).toBe(0);
+		expect(colorUsageMap.size).toBe(0);
+	});
+
+	it("dark-theme colors that already clear 4.5:1 are returned unchanged", () => {
+		setDarkMode(true);
+		pinPaletteSlot(DARK_PASS_SETTINGS, true, 2); // vibrant.dark[2] #FFD740
+		const text = "Bright Dark";
+		const raw = rawSlotColor(text, DARK_PASS_SETTINGS, true, 2, 1);
+		// Non-vacuous precondition: this slot's raw variant passes on its own.
+		expect(contrastRatio(raw, THEME_BACKGROUNDS.dark)).toBeGreaterThanOrEqual(MIN_CONTRAST_RATIO);
+
+		const plugin = makePlugin(DARK_PASS_SETTINGS);
+		const api = createPublicApi(plugin);
+		expect(getColor(text, DARK_PASS_SETTINGS, true, true)).toBe(raw);
+		expect(api.getColorForLink(text)).toBe(raw);
+	});
+
+	it("repair walk starts from the conformed base without re-conforming it", () => {
+		setDarkMode(false);
+		pinPaletteSlot(CONFORM_SETTINGS, false, 0);
+		const text = "Repair Walk";
+		const raw = rawSlotColor(text, CONFORM_SETTINGS, false, 0, 1);
+		expect(contrastRatio(raw, THEME_BACKGROUNDS.light)).toBeLessThan(MIN_CONTRAST_RATIO);
+
+		const plugin = makePlugin(CONFORM_SETTINGS);
+		const api = createPublicApi(plugin);
+		const conformed = getColor(text, CONFORM_SETTINGS, false);
+		// Cap not exhausted here: ensureContrast is idempotent on this color.
+		expect(ensureContrast(conformed, THEME_BACKGROUNDS.light)).toBe(conformed);
+
+		const finalColors = repairPageColors([text], (t) => getColor(t, CONFORM_SETTINGS, false), {
+			enabled: true,
+			threshold: 12,
+		});
+		expect(finalColors.get(text)).toBe(conformed);
+		expect(finalColors.get(text)).toBe(textColorMap.get(expectedCacheKey(text, CONFORM_SETTINGS, false)));
+		expect(finalColors.get(text)).toBe(api.getColorForLink(text));
+	});
+
+	it("cap-exhausted conform is not double-darkened by the repair walk", () => {
+		setDarkMode(false);
+		pinPaletteSlot(CAP_SETTINGS, false, 7); // vibrant.light[7] #00C853
+		const text = "Cap Case";
+		const raw = rawSlotColor(text, CAP_SETTINGS, false, 7, 1);
+		expect(contrastRatio(raw, THEME_BACKGROUNDS.light)).toBeLessThan(MIN_CONTRAST_RATIO);
+
+		const plugin = makePlugin(CAP_SETTINGS);
+		const api = createPublicApi(plugin);
+		const conformed = getColor(text, CAP_SETTINGS, false);
+		// Cap exhausted: even the conformed color stays under the floor, so a
+		// second ensureContrast would darken it further (not idempotent).
+		expect(contrastRatio(conformed, THEME_BACKGROUNDS.light)).toBeLessThan(MIN_CONTRAST_RATIO);
+		expect(ensureContrast(conformed, THEME_BACKGROUNDS.light)).not.toBe(conformed);
+
+		const finalColors = repairPageColors([text], (t) => getColor(t, CAP_SETTINGS, false), {
+			enabled: true,
+			threshold: 12,
+		});
+		expect(finalColors.get(text)).toBe(conformed);
+		expect(finalColors.get(text)).toBe(textColorMap.get(expectedCacheKey(text, CAP_SETTINGS, false)));
+		expect(finalColors.get(text)).toBe(api.getColorForLink(text));
+	});
+
+	it("recordStats write-back pins the singly-conformed hex into both maps (regular mode)", () => {
+		setDarkMode(false);
+		const plugin = makePlugin(CAP_SETTINGS);
+		const api = createPublicApi(plugin);
+		const text = "Record A";
+		const cleaned = text.toLowerCase();
+		// The recordStats path is uncached: plain-hash slot selection, usage 0.
+		const slot = Math.abs(hashStrictFull(cleaned, CAP_SETTINGS.customSeed)) % 8;
+		const raw = rawSlotColor(text, CAP_SETTINGS, false, slot, 0);
+		expect(contrastRatio(raw, THEME_BACKGROUNDS.light)).toBeLessThan(MIN_CONTRAST_RATIO);
+
+		// The completed-link recording call Live Preview makes (shouldCache
+		// false, recordStats true — the write-back path in color-core).
+		const color = getColor(text, CAP_SETTINGS, false, false, true);
+		const conformed = ensureContrast(raw, THEME_BACKGROUNDS.light);
+		// The returned color is the singly-conformed hex...
+		expect(color).toBe(conformed);
+		// ...and the recording contract wrote it into BOTH maps...
+		const key = expectedCacheKey(text, CAP_SETTINGS, false);
+		expect(textColorMap.get(key)).toBe(conformed);
+		expect(linkPaletteIndexMap.get(key)).toBe(slot);
+		// ...the cap-exhausted regime holds: a second ensureContrast would
+		// shift the recorded color again (this is what the main.ts call sites
+		// must NOT redo — see test/conform-integration.test.ts)...
+		expect(ensureContrast(conformed, THEME_BACKGROUNDS.light)).not.toBe(conformed);
+		// ...and the public API reads back exactly the recorded color.
+		expect(api.getColorForLink(text)).toBe(conformed);
+	});
+
+	it("recordStats write-back pins the singly-conformed hex into both maps (random mode)", () => {
+		setDarkMode(false);
+		const settings: LinkColorSettings = { ...CAP_SETTINGS, hashMode: "random" };
+		const plugin = makePlugin(settings);
+		const api = createPublicApi(plugin);
+		const text = "Random Write";
+		const cleaned = text.toLowerCase();
+		// Random mode records the plain djb2 hash slot at usage 0.
+		const slot = Math.abs(djb2Hash(cleaned, settings.customSeed)) % 8;
+		const raw = rawSlotColor(text, settings, false, slot, 0);
+		expect(contrastRatio(raw, THEME_BACKGROUNDS.light)).toBeLessThan(MIN_CONTRAST_RATIO);
+
+		const color = getColor(text, settings, false, false, true);
+		const conformed = ensureContrast(raw, THEME_BACKGROUNDS.light);
+		expect(color).toBe(conformed);
+		const key = expectedCacheKey(text, settings, false);
+		expect(textColorMap.get(key)).toBe(conformed);
+		expect(linkPaletteIndexMap.get(key)).toBe(slot);
+		expect(ensureContrast(conformed, THEME_BACKGROUNDS.light)).not.toBe(conformed);
+		expect(api.getColorForLink(text)).toBe(conformed);
 	});
 });
 
