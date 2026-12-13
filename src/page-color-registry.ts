@@ -61,7 +61,8 @@ function signatureOf(exact: Map<string, string>): string {
  * Record the final display colors a full-page pass painted for `sourcePath`.
  * `finalColors` maps raw link targets (as painted) to hex colors.
  * Returns true only when the page's color signature changed.
- */export function recordPageColors(
+ */
+export function recordPageColors(
 	sourcePath: string,
 	// Plain-object Records are structurally ReadonlyMaps, so both Map and
 	// Record callers type-check against this single parameter.

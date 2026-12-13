@@ -786,10 +786,24 @@ describe("display colors (page-color registry)", () => {
 	});
 
 	it("disposed API getColorRevision returns 0", () => {
-		const plugin = makePlugin();
+		// Discriminating mock: a missing disposed-guard would leak 1234 here
+		// (the shared makePlugin has no getColorRevision — extend only this
+		// instance so other tests keep its shape).
+		const plugin = { ...makePlugin(), getColorRevision: () => 1234 };
 		const api = createPublicApi(plugin);
 		disposeApi(api);
 		expect(api.getColorRevision!()).toBe(0);
+	});
+
+	it("getColorRevision survives a throwing plugin revision getter", () => {
+		const plugin = {
+			...makePlugin(),
+			getColorRevision: () => {
+				throw new Error("boom");
+			},
+		} as ReturnType<typeof makePlugin>;
+		const api = createPublicApi(plugin);
+		expect(api.getColorRevision!()).toBe(0); // try/catch parity
 	});
 
 	it("API version stays 1 with the display additions", () => {
