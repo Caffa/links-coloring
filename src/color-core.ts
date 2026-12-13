@@ -26,10 +26,16 @@ import {
 } from "./color-utils";
 import {
 	type LinkColorSettings,
+	DEFAULT_SETTINGS,
 	PALETTES,
 } from "./settings-data";
 import { LRUCache } from "./lru-cache";
-import { ensureContrast, THEME_BACKGROUNDS } from "./page-repair";
+import {
+	ensureContrast,
+	MAX_CONTRAST_FLOOR,
+	MIN_CONTRAST_FLOOR,
+	THEME_BACKGROUNDS,
+} from "./page-repair";
 
 // Performance: Use LRU cache to prevent unbounded memory growth
 // Global text-to-color mapping to ensure consistent shading per text
@@ -63,9 +69,53 @@ export function resetDarkModeRevision(): void {
  * WCAG legibility conform against the theme's note background. Applied at
  * color-computation time so the caches hold exactly the colors the renderer
  * paints (before per-page ΔE00 repair) and the public API returns.
+ *
+ * Settings-driven: `enforceContrast: false` returns the color untouched, and
+ * `minContrastRatio` (clamped to 1.5..7.0) replaces the shipped 4.5 floor.
  */
-function conformToBackground(color: string, isDarkMode: boolean): string {
-	return ensureContrast(color, THEME_BACKGROUNDS[isDarkMode ? "dark" : "light"]);
+function conformToBackground(
+	color: string,
+	settings: LinkColorSettings,
+	isDarkMode: boolean,
+): string {
+	if (!settings.enforceContrast) return color;
+	const floor = Math.min(
+		MAX_CONTRAST_FLOOR,
+		Math.max(MIN_CONTRAST_FLOOR, settings.minContrastRatio),
+	);
+	return ensureContrast(color, THEME_BACKGROUNDS[isDarkMode ? "dark" : "light"], floor);
+}
+
+/**
+ * Build the sat/light band segment of the color-cache key.
+ *
+ * At DEFAULT adjustment settings the string is byte-identical to the
+ * pre-adjustments format (existing cache keys and the exact-string tests
+ * depend on it). When any band field or page-adjustment setting differs from
+ * DEFAULT_SETTINGS, a suffix tag is appended BEFORE the hash-mode segment so
+ * stale-generation entries can never collide with the new settings' keys. The
+ * tag never contains a hash-mode token, so link text cannot forge it.
+ */
+function buildRangeKey(settings: LinkColorSettings, isDarkMode: boolean): string {
+	const bands = isDarkMode
+		? `${settings.darkSaturationMin}-${settings.darkSaturationMax}-${settings.darkLightnessMin}-${settings.darkLightnessMax}`
+		: `${settings.lightSaturationMin}-${settings.lightSaturationMax}-${settings.lightLightnessMin}-${settings.lightLightnessMax}`;
+	const defaults = DEFAULT_SETTINGS;
+	const defaultBands = isDarkMode
+		? `${defaults.darkSaturationMin}-${defaults.darkSaturationMax}-${defaults.darkLightnessMin}-${defaults.darkLightnessMax}`
+		: `${defaults.lightSaturationMin}-${defaults.lightSaturationMax}-${defaults.lightLightnessMin}-${defaults.lightLightnessMax}`;
+	if (
+		bands === defaultBands &&
+		settings.enforceContrast === defaults.enforceContrast &&
+		settings.minContrastRatio === defaults.minContrastRatio &&
+		settings.repairHueShiftMax === defaults.repairHueShiftMax &&
+		settings.repairLightnessShiftMax === defaults.repairLightnessShiftMax &&
+		settings.variantHueSpread === defaults.variantHueSpread &&
+		settings.variantHueJitter === defaults.variantHueJitter
+	) {
+		return bands;
+	}
+	return `${bands}-c${settings.enforceContrast ? settings.minContrastRatio : "off"}-hs${settings.repairHueShiftMax}-ls${settings.repairLightnessShiftMax}-vs${settings.variantHueSpread}-vj${settings.variantHueJitter}`;
 }
 
 /**
@@ -91,9 +141,7 @@ export function lookupCachedColor(
 	const seed = settings.customSeed;
 
 	// 3. Build Cache Key (same key construction as getColor)
-	const rangeKey = isDarkMode
-		? `${settings.darkSaturationMin}-${settings.darkSaturationMax}-${settings.darkLightnessMin}-${settings.darkLightnessMax}`
-		: `${settings.lightSaturationMin}-${settings.lightSaturationMax}-${settings.lightLightnessMin}-${settings.lightLightnessMax}`;
+	const rangeKey = buildRangeKey(settings, isDarkMode);
 	const textKey = buildCacheKey(
 		settings.palette,
 		isDarkMode,
@@ -136,9 +184,7 @@ export function getRandomColor(
 	const seed = settings.customSeed;
 
 	// 3. Check Cache (Bug 5: include darkModeRevision in key)
-	const rangeKey = isDarkMode
-		? `${settings.darkSaturationMin}-${settings.darkSaturationMax}-${settings.darkLightnessMin}-${settings.darkLightnessMax}`
-		: `${settings.lightSaturationMin}-${settings.lightSaturationMax}-${settings.lightLightnessMin}-${settings.lightLightnessMax}`;
+	const rangeKey = buildRangeKey(settings, isDarkMode);
 	const textKey = buildCacheKey(settings.palette, isDarkMode, darkModeRevision, seed, rangeKey, "random", cleaned);
 	// Performance: LRU cache access - moves to most-recently-used if found
 	const cachedColor = textColorMap.get(textKey);
@@ -187,6 +233,7 @@ export function getRandomColor(
 			isDarkMode,
 			settings,
 		),
+		settings,
 		isDarkMode,
 	);
 
@@ -221,6 +268,7 @@ export function computeRandomColorWithoutCaching(
 	const variantSeed = djb2Hash(cleaned + "|v", seed);
 	const color = conformToBackground(
 		applyAggressiveVariant(baseColor, variantSeed, 0, isDarkMode, settings),
+		settings,
 		isDarkMode,
 	);
 	return { color, paletteIndex };
@@ -269,6 +317,7 @@ export function computeColorWithoutCaching(
 	const variantSeed = djb2Hash(cleaned + "|v", seed);
 	const color = conformToBackground(
 		applyAggressiveVariant(baseColor, variantSeed, 0, isDarkMode, settings),
+		settings,
 		isDarkMode,
 	);
 	return { color, paletteIndex };
@@ -303,9 +352,7 @@ export function getColor(
 
 	// 3. Check Cache (Bug 5: include darkModeRevision)
 	const seed = settings.customSeed;
-	const rangeKey = isDarkMode
-		? `${settings.darkSaturationMin}-${settings.darkSaturationMax}-${settings.darkLightnessMin}-${settings.darkLightnessMax}`
-		: `${settings.lightSaturationMin}-${settings.lightSaturationMax}-${settings.lightLightnessMin}-${settings.lightLightnessMax}`;
+	const rangeKey = buildRangeKey(settings, isDarkMode);
 	const textKey = buildCacheKey(settings.palette, isDarkMode, darkModeRevision, seed, rangeKey, settings.hashMode, cleaned);
 	// Performance: LRU cache access - moves to most-recently-used if found
 	const cachedColor = textColorMap.get(textKey);
@@ -372,6 +419,7 @@ export function getColor(
 			isDarkMode,
 			settings,
 		),
+		settings,
 		isDarkMode,
 	);
 

@@ -379,9 +379,31 @@ describe("WCAG conformance before caching", () => {
 	/** Cache-key the renderer/API build for these settings (darkModeRevision 0). */
 	function expectedCacheKey(text: string, settings: LinkColorSettings, isDarkMode: boolean): string {
 		const cleaned = text.trim().toLowerCase();
-		const rangeKey = isDarkMode
+		let rangeKey = isDarkMode
 			? `${settings.darkSaturationMin}-${settings.darkSaturationMax}-${settings.darkLightnessMin}-${settings.darkLightnessMax}`
 			: `${settings.lightSaturationMin}-${settings.lightSaturationMax}-${settings.lightLightnessMin}-${settings.lightLightnessMax}`;
+		// Non-default band/adjustment settings get the settings tag the renderer
+		// appends BEFORE the hash-mode segment (color-core buildRangeKey).
+		const d = DEFAULT_SETTINGS;
+		const bandsAreDefault =
+			settings.darkSaturationMin === d.darkSaturationMin &&
+			settings.darkSaturationMax === d.darkSaturationMax &&
+			settings.darkLightnessMin === d.darkLightnessMin &&
+			settings.darkLightnessMax === d.darkLightnessMax &&
+			settings.lightSaturationMin === d.lightSaturationMin &&
+			settings.lightSaturationMax === d.lightSaturationMax &&
+			settings.lightLightnessMin === d.lightLightnessMin &&
+			settings.lightLightnessMax === d.lightLightnessMax;
+		const adjustmentsAreDefault =
+			settings.enforceContrast === d.enforceContrast &&
+			settings.minContrastRatio === d.minContrastRatio &&
+			settings.repairHueShiftMax === d.repairHueShiftMax &&
+			settings.repairLightnessShiftMax === d.repairLightnessShiftMax &&
+			settings.variantHueSpread === d.variantHueSpread &&
+			settings.variantHueJitter === d.variantHueJitter;
+		if (!(bandsAreDefault && adjustmentsAreDefault)) {
+			rangeKey += `-c${settings.enforceContrast ? settings.minContrastRatio : "off"}-hs${settings.repairHueShiftMax}-ls${settings.repairLightnessShiftMax}-vs${settings.variantHueSpread}-vj${settings.variantHueJitter}`;
+		}
 		return buildCacheKey(
 			settings.palette,
 			isDarkMode,

@@ -62,6 +62,63 @@ describe("buildVariantLadder", () => {
 	});
 });
 
+describe("buildVariantLadder parameterization (settings-driven magnitudes)", () => {
+	beforeEach(() => resetPageRepairState());
+
+	it("defaults reproduce the shipped ±28° hue / ±5 L* ladder", () => {
+		const base = "#5e8e99";
+		// Same cache key ⇒ the default call IS the legacy-parameter call.
+		expect(buildVariantLadder(base)).toBe(buildVariantLadder(base, 28, 5));
+	});
+
+	it("hueShiftMax=0 yields lightness-only variants (palette hue preserved)", () => {
+		const baseLab = srgbHexToCielab("#5e8e99");
+		const baseHsl = srgbHexToHsl("#5e8e99");
+		const ladder = buildVariantLadder("#5e8e99", 0, 5);
+		expect(ladder.length).toBeGreaterThan(0);
+		let lightnessMoved = false;
+		for (const hex of ladder) {
+			// Every variant sits on the base hue: a* / b* direction unchanged.
+			const variantLab = srgbHexToCielab(hex);
+			const baseAngle = Math.atan2(baseLab[2], baseLab[1]);
+			const variantAngle = Math.atan2(variantLab[2], variantLab[1]);
+			const diff = Math.abs(
+				Math.atan2(Math.sin(variantAngle - baseAngle), Math.cos(variantAngle - baseAngle)),
+			);
+			// Lab→sRGB→Lab rounds through 8-bit channels, so allow a small
+			// quantization tolerance (the default ladder shifts hue by up to 28°).
+			expect(diff).toBeLessThan(0.1);
+			if (Math.abs(srgbHexToHsl(hex).l - baseHsl.l) > 1e-9) lightnessMoved = true;
+		}
+		// The lightness rungs really engaged.
+		expect(lightnessMoved).toBe(true);
+		// Lightness-only means the ladder differs from the default (hue-shifting) one.
+		expect(ladder).not.toEqual(buildVariantLadder("#5e8e99", 28, 5));
+	});
+
+	it("hueShiftMax=0 and lightnessShiftMax=0 collapse to the base color (empty ladder)", () => {
+		expect(buildVariantLadder("#5e8e99", 0, 0)).toEqual([]);
+	});
+
+	it("caches per (base, hueMax, lightMax) combination", () => {
+		const base = "#88C0D0";
+		const zeroHue = buildVariantLadder(base, 0, 5);
+		const defaultHue = buildVariantLadder(base, 28, 5);
+		expect(zeroHue).not.toBe(defaultHue);
+		// Repeat calls hit the per-parameter cache (same array instance).
+		expect(buildVariantLadder(base, 0, 5)).toBe(zeroHue);
+		expect(buildVariantLadder(base, 28, 5)).toBe(defaultHue);
+	});
+
+	it("clamps out-of-range magnitudes into 0..45 hue / 0..15 lightness", () => {
+		const base = "#5e8e99";
+		// Negative → clamped to 0 → the lightness-only ladder (when lightness > 0).
+		expect(buildVariantLadder(base, -10, 5)).toEqual(buildVariantLadder(base, 0, 5));
+		// Beyond the caps → clamped to the caps.
+		expect(buildVariantLadder(base, 999, 999)).toEqual(buildVariantLadder(base, 45, 15));
+	});
+});
+
 describe("repairPageColors", () => {
 	beforeEach(() => resetPageRepairState());
 

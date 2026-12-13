@@ -137,7 +137,16 @@ function colorLinksInElement(
 		{
 			enabled: settings.pageCollisionRepair,
 			threshold: settings.repairDeltaEThreshold,
-			meetsContrast: (hex) => contrastRatio(hex, backgroundHex) >= MIN_CONTRAST_RATIO,
+			hueShiftMax: settings.repairHueShiftMax,
+			lightnessShiftMax: settings.repairLightnessShiftMax,
+			// Contrast gate only when enforcement is on: with it off, repair
+			// variants may keep the raw palette hue even when less legible.
+			...(settings.enforceContrast
+				? {
+						meetsContrast: (hex: string) =>
+							contrastRatio(hex, backgroundHex) >= MIN_CONTRAST_RATIO,
+					}
+				: {}),
 		},
 	);
 
@@ -1505,8 +1514,12 @@ function buildRepairCacheKey(
 	isDarkMode: boolean,
 	repairEnabled: boolean,
 	repairThreshold: number,
+	hueShiftMax: number,
+	lightnessShiftMax: number,
+	contrastEnforced: boolean,
+	minContrastRatio: number,
 ): string {
-	return `${docLength}|${seed}|${hashMode}|${colorRevision}|${isDarkMode ? "dark" : "light"}|${repairEnabled}|${repairThreshold}`;
+	return `${docLength}|${seed}|${hashMode}|${colorRevision}|${isDarkMode ? "dark" : "light"}|${repairEnabled}|${repairThreshold}|${hueShiftMax}|${lightnessShiftMax}|${contrastEnforced}|${minContrastRatio}`;
 }
 
 /**
@@ -1893,6 +1906,10 @@ export function createLinkColorViewClass(
 					isDarkMode,
 					plugin.settings.pageCollisionRepair,
 					plugin.settings.repairDeltaEThreshold,
+					plugin.settings.repairHueShiftMax,
+					plugin.settings.repairLightnessShiftMax,
+					plugin.settings.enforceContrast,
+					plugin.settings.minContrastRatio,
 				);
 				if (cached) {
 					let reusable: boolean;
@@ -1955,8 +1972,16 @@ export function createLinkColorViewClass(
 						{
 							enabled: plugin.settings.pageCollisionRepair,
 							threshold: plugin.settings.repairDeltaEThreshold,
-							meetsContrast: (hex) =>
-								contrastRatio(hex, backgroundHex) >= MIN_CONTRAST_RATIO,
+							hueShiftMax: plugin.settings.repairHueShiftMax,
+							lightnessShiftMax: plugin.settings.repairLightnessShiftMax,
+							// Contrast gate only when enforcement is on (same rule as
+							// the reading-view pass in colorLinksInElement).
+							...(plugin.settings.enforceContrast
+								? {
+										meetsContrast: (hex: string) =>
+											contrastRatio(hex, backgroundHex) >= MIN_CONTRAST_RATIO,
+									}
+								: {}),
 						},
 					);
 					this.repairMapCache = {

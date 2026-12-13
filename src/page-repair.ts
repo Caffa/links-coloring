@@ -30,6 +30,19 @@ import { LRUCache } from "./lru-cache";
 export const MIN_REPAIR_THRESHOLD = 6;
 export const MAX_REPAIR_THRESHOLD = 20;
 
+/**
+ * Clamp range for the repair-variant hue shift in degrees. 0 = lightness-only
+ * repair (pure palette hue preserved); the shipped default is 28°.
+ */
+export const DEFAULT_REPAIR_HUE_SHIFT_MAX = 28;
+export const MAX_REPAIR_HUE_SHIFT = 45;
+/** Clamp range for the repair-variant lightness shift (L* units). */
+export const DEFAULT_REPAIR_LIGHTNESS_SHIFT_MAX = 5;
+export const MAX_REPAIR_LIGHTNESS_SHIFT = 15;
+/** Clamp range for the WCAG contrast floor (settings validation happens here too). */
+export const MIN_CONTRAST_FLOOR = 1.5;
+export const MAX_CONTRAST_FLOOR = 7.0;
+
 export interface RepairOptions {
 	/** ΔE00 floor between co-visible link colors (clamped to 6..20). */
 	threshold: number;
@@ -50,6 +63,18 @@ export interface RepairOptions {
 	 * then treats the conformed color as the page's base.
 	 */
 	conformBase?: (hex: string) => string;
+	/**
+	 * Max hue rotation (degrees, clamped 0..MAX_REPAIR_HUE_SHIFT) of the
+	 * variant ladder; 0 keeps the pure palette hue (lightness-only repair).
+	 * Defaults to the shipped DEFAULT_REPAIR_HUE_SHIFT_MAX.
+	 */
+	hueShiftMax?: number;
+	/**
+	 * Max lightness shift (L* units, clamped 0..MAX_REPAIR_LIGHTNESS_SHIFT) of
+	 * the variant ladder. Defaults to the shipped
+	 * DEFAULT_REPAIR_LIGHTNESS_SHIFT_MAX.
+	 */
+	lightnessShiftMax?: number;
 }
 
 // Variant ladders per base hex; cleared together with the Lab conversion cache.
@@ -126,9 +151,9 @@ export function ensureContrast(
 // lightness steps. Lightness deltas are Oklab-ish 0..1 steps scaled to L*
 // units (0.05 → 5 L*). Deterministic, theme-independent, and small by design:
 // variants stay recognizable as the base color (contrast, if not handled by
-// the meetsContrast gate, is no longer allowed to wander).
-const HUE_ROTATIONS_DEG = [-28, -14, 0, 14, 28];
-const LIGHTNESS_DELTAS = [-0.05, 0, 0.05];
+// the meetsContrast gate, is no longer allowed to wander). The rotation and
+// shift magnitudes are parameterized (settings-driven); the defaults
+// reproduce the shipped [-28,-14,0,14,28]° / [-0.05,0,0.05] ladder.
 
 // Skip candidates whose RGB channels nearly collapse into each other (grays).
 const MIN_RGB_SPREAD = 12;
@@ -139,15 +164,30 @@ const MIN_RGB_SPREAD = 12;
  * the base (ties broken lexicographically for determinism). Near-gray
  * candidates are skipped. Cached per base hex.
  */
-export function buildVariantLadder(baseHex: string): string[] {
+export function buildVariantLadder(
+	baseHex: string,
+	hueShiftMax: number = DEFAULT_REPAIR_HUE_SHIFT_MAX,
+	lightnessShiftMax: number = DEFAULT_REPAIR_LIGHTNESS_SHIFT_MAX,
+): string[] {
 	const key = baseHex.toLowerCase();
-	const cached = ladderCache.get(key);
+	// Clamp the settings-driven magnitudes so out-of-range values (direct
+	// data.json edits) can't repaint links wholesale.
+	const hueMax = Math.min(MAX_REPAIR_HUE_SHIFT, Math.max(0, hueShiftMax));
+	const lightMax = Math.min(MAX_REPAIR_LIGHTNESS_SHIFT, Math.max(0, lightnessShiftMax));
+	const cacheKey = `${key}|${hueMax}|${lightMax}`;
+	const cached = ladderCache.get(cacheKey);
 	if (cached) return cached;
+
+	// Symmetric rungs around 0; a 0 hue shift yields the lightness-only ladder
+	// (pure palette hue preserved), and a 0 lightness shift yields the
+	// hue-only ladder.
+	const hueRotations = hueMax === 0 ? [0] : [-hueMax, -hueMax / 2, 0, hueMax / 2, hueMax];
+	const lightnessDeltas = lightMax === 0 ? [0] : [-lightMax / 100, 0, lightMax / 100];
 
 	const base = srgbHexToCielab(key);
 	const candidates = new Map<string, number>();
-	for (const lightnessDelta of LIGHTNESS_DELTAS) {
-		for (const hueRotation of HUE_ROTATIONS_DEG) {
+	for (const lightnessDelta of lightnessDeltas) {
+		for (const hueRotation of hueRotations) {
 			const hex = perturbedHex(base, hueRotation, lightnessDelta);
 			if (!hex || hex === key) continue;
 			candidates.set(hex, deltaE2000(srgbHexToCielab(hex), base));
@@ -157,7 +197,7 @@ export function buildVariantLadder(baseHex: string): string[] {
 	const ladder = [...candidates.entries()]
 		.sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1))
 		.map(([hex]) => hex);
-	ladderCache.set(key, ladder);
+	ladderCache.set(cacheKey, ladder);
 	return ladder;
 }
 
@@ -246,7 +286,7 @@ export function repairPageColors(
 			continue;
 		}
 		const key = base.toLowerCase();
-		const ladder = buildVariantLadder(key);
+		const ladder = buildVariantLadder(key, opts.hueShiftMax, opts.lightnessShiftMax);
 		const exhaustCount = exhaustCounts.get(key) ?? 0;
 		// First ladder entry that clears the ΔE00 floor AND the optional
 		// contrast gate; when contrast rejects every floor-clearing entry,

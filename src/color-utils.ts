@@ -324,6 +324,14 @@ export interface ColorVariantSettings {
 	lightSaturationMax: number;
 	lightLightnessMin: number;
 	lightLightnessMax: number;
+	/**
+	 * Usage hue fan spread (degrees) per load-balancing usage step, clamped to
+	 * 0..30 at the use site. 0 disables the fan: every usage count keeps the
+	 * exact palette hue.
+	 */
+	variantHueSpread?: number;
+	/** Per-link random hue variation amplitude (degrees, ±), clamped to 0..20. */
+	variantHueJitter?: number;
 }
 
 export function applyAggressiveVariant(
@@ -344,12 +352,24 @@ export function applyAggressiveVariant(
 		Math.abs(((variantSeed >> n) ^ (variantSeed << (n % 13))) & 0xffff) /
 		0xffff;
 
-	// Usage-based spread: creates a "fan" effect around the base color
+	// Usage-based spread: creates a "fan" effect around the base color.
+	// Magnitudes come from settings (defaults reproduce the shipped 15° step /
+	// ±10° jitter); clamped so out-of-range values can't repaint wholesale.
+	const MAX_VARIANT_HUE_SPREAD = 30;
+	const MAX_VARIANT_HUE_JITTER = 20;
+	const spreadDeg = Math.min(
+		MAX_VARIANT_HUE_SPREAD,
+		Math.max(0, settings.variantHueSpread ?? 15),
+	);
+	const jitterDeg = Math.min(
+		MAX_VARIANT_HUE_JITTER,
+		Math.max(0, settings.variantHueJitter ?? 10),
+	);
 	const cappedUsageCount = Math.min(usageCount, 6);
 	const spreadDirection = cappedUsageCount % 2 === 0 ? 1 : -1;
-	const spreadMagnitude = Math.ceil(cappedUsageCount / 2) * 15;
+	const spreadMagnitude = Math.ceil(cappedUsageCount / 2) * spreadDeg;
 
-	const randomHueNoise = (rand(3) - 0.5) * 20;
+	const randomHueNoise = (rand(3) - 0.5) * jitterDeg * 2;
 	const effectiveSpread = Math.min(spreadMagnitude, 60) * spreadDirection;
 	hsl.h = (hsl.h + effectiveSpread + randomHueNoise + 360) % 360;
 

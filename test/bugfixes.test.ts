@@ -4,6 +4,8 @@
  */
 import { describe, it, expect } from "vitest";
 import {
+	applyAggressiveVariant,
+	buildCacheKey,
 	djb2Hash,
 	hashStrictFull,
 	hashStrictAcronym,
@@ -13,11 +15,21 @@ import {
 	stripPrefix,
 	normalizeColorUsage,
 	selectPaletteIndexWithLoadBalancing,
-	buildCacheKey,
 	type ColorUsageMap,
 	COLOR_USAGE_NORMALIZE_THRESHOLD,
 } from "../src/color-utils";
 import { textToPhoneticSignature } from "../src/phonetic";
+import {
+	colorUsageMap,
+	getColor,
+	linkPaletteIndexMap,
+	resetDarkModeRevision,
+	textColorMap,
+} from "../src/color-core";
+import { contrastRatio, parseHexRgb } from "../src/color-distance";
+import { rgbToHsl } from "../src/color-utils";
+import { ensureContrast, THEME_BACKGROUNDS } from "../src/page-repair";
+import { DEFAULT_SETTINGS, PALETTES, type LinkColorSettings } from "../src/settings-data";
 
 // ============================================================================
 // Bug 1: colorUsageMap keys include hash mode
@@ -372,5 +384,201 @@ describe("load balancing distributes colors across palette", () => {
 
 		// With 50 links over 8 colors, we should use most palette indices
 		expect(usedIndices.size).toBeGreaterThanOrEqual(paletteSize - 1);
+	});
+});
+
+// ============================================================================
+// Page-side adjustment settings (defaults reproduce the shipped behavior)
+// ============================================================================
+
+const DARK_SETTINGS: LinkColorSettings = {
+	...DEFAULT_SETTINGS,
+	customSeed: 12345,
+};
+
+function setDarkMode(isDark = true) {
+	// @ts-expect-error - minimal document stub for unit tests
+	global.document = {
+		body: {
+			classList: {
+				contains: (cls: string) => (cls === "theme-dark" ? isDark : false),
+			},
+		},
+	};
+}
+
+/**
+ * Replicate the full getColor pipeline (load-balanced slot + usage-0 variant)
+ * for `text` under `settings` on a CLEAN usage map, so tests can predict the
+ * exact raw (pre-conform) color getColor would cache.
+ */
+function predictedRawColor(text: string, settings: LinkColorSettings, isDarkMode: boolean): string {
+	const cleaned = text.trim().toLowerCase();
+	const hash = hashStrictFull(cleaned, settings.customSeed);
+	const paletteObj = PALETTES[settings.palette]!;
+	const colorList = isDarkMode ? paletteObj.dark : paletteObj.light;
+	const bestIndex = selectPaletteIndexWithLoadBalancing(
+		new Map(), hash, settings.palette, settings.hashMode, isDarkMode, settings.customSeed, colorList.length,
+	);
+	// getColor reads the usage count AFTER the selection incremented it, so a
+	// first use sees count 1.
+	const variantSeed = djb2Hash(cleaned + "|v", settings.customSeed);
+	return applyAggressiveVariant(colorList[bestIndex]!, variantSeed, 1, isDarkMode, settings);
+}
+
+describe("enforceContrast setting", () => {
+	it("off: getColor skips the WCAG conform and can return sub-4.5 colors", () => {
+		setDarkMode(true);
+		textColorMap.clear();
+		colorUsageMap.clear();
+		linkPaletteIndexMap.clear();
+		resetDarkModeRevision();
+
+		// Find a text whose predicted raw color actually fails 4.5:1 on dark —
+		// the premise that makes "skips the conform" observable.
+		let text = "";
+		let raw = "";
+		for (let i = 0; i < 500; i++) {
+			const candidate = `Unconformed Note ${i}`;
+			const predicted = predictedRawColor(candidate, DARK_SETTINGS, true);
+			if (contrastRatio(predicted, THEME_BACKGROUNDS.dark) < 4.5) {
+				text = candidate;
+				raw = predicted;
+				break;
+			}
+		}
+		expect(text).not.toBe("");
+
+		const off = { ...DARK_SETTINGS, enforceContrast: false };
+		expect(getColor(text, off, true)).toBe(raw);
+		expect(contrastRatio(raw, THEME_BACKGROUNDS.dark)).toBeLessThan(4.5);
+
+		// Default (enforcement on) the same text is conformed up to ≥4.5.
+		textColorMap.clear();
+		colorUsageMap.clear();
+		linkPaletteIndexMap.clear();
+		const on = getColor(text, DARK_SETTINGS, true);
+		expect(on).toBe(ensureContrast(raw, THEME_BACKGROUNDS.dark, 4.5));
+		expect(contrastRatio(on, THEME_BACKGROUNDS.dark)).toBeGreaterThanOrEqual(4.5);
+	});
+
+	it("minContrastRatio is clamped to 1.5..7.0 at the use site", () => {
+		setDarkMode(true);
+		textColorMap.clear();
+		colorUsageMap.clear();
+		linkPaletteIndexMap.clear();
+		resetDarkModeRevision();
+
+		const settings7 = { ...DARK_SETTINGS, minContrastRatio: 7.0 };
+		const text = "High Contrast Note";
+		const raw = predictedRawColor(text, settings7, true);
+		const got = getColor(text, settings7, true);
+		expect(got).toBe(ensureContrast(raw, THEME_BACKGROUNDS.dark, 7.0));
+
+		// Out-of-range floors clamp: 99 → 7.0 (identical result).
+		textColorMap.clear();
+		colorUsageMap.clear();
+		linkPaletteIndexMap.clear();
+		expect(getColor(text, { ...settings7, minContrastRatio: 99 }, true)).toBe(got);
+	});
+});
+
+type ColorVariantSettingsZero = Parameters<typeof applyAggressiveVariant>[4];
+
+describe("variantHueSpread / variantHueJitter settings", () => {
+	it("0 spread + 0 jitter keeps the exact palette hue regardless of usageCount", () => {
+		const settings: ColorVariantSettingsZero = {
+			...DEFAULT_SETTINGS,
+			variantHueSpread: 0,
+			variantHueJitter: 0,
+		};
+		const baseHsl = rgbToHsl(...parseHexRgb("#FF5252"));
+		for (const usage of [0, 1, 2, 5, 9]) {
+			const out = applyAggressiveVariant("#FF5252", 987654, usage, true, settings);
+			const outHsl = rgbToHsl(...parseHexRgb(out));
+			// Hue fan and per-link jitter are both zero: hue identical (small
+			// tolerance for the HSL→RGB round-trip rounding only).
+			const hueDiff = Math.abs(
+				Math.atan2(
+					Math.sin(((outHsl.h - baseHsl.h) * Math.PI) / 180),
+					Math.cos(((outHsl.h - baseHsl.h) * Math.PI) / 180),
+				) *
+					180 /
+					Math.PI,
+			);
+			expect(hueDiff).toBeLessThanOrEqual(1);
+		}
+	});
+
+	it("defaults reproduce the shipped 15° fan / ±10° jitter exactly", () => {
+		const legacy: ColorVariantSettingsZero = { ...DEFAULT_SETTINGS };
+		const explicit: ColorVariantSettingsZero = {
+			...DEFAULT_SETTINGS,
+			variantHueSpread: 15,
+			variantHueJitter: 10,
+		};
+		for (const usage of [0, 1, 3, 6]) {
+			expect(applyAggressiveVariant("#5e8e99", 42, usage, true, legacy)).toBe(
+				applyAggressiveVariant("#5e8e99", 42, usage, true, explicit),
+			);
+		}
+	});
+});
+
+describe("cache-key compatibility of the adjustment settings", () => {
+	it("default settings produce byte-identical keys to the pre-settings format", () => {
+		setDarkMode(true);
+		textColorMap.clear();
+		colorUsageMap.clear();
+		linkPaletteIndexMap.clear();
+		resetDarkModeRevision();
+
+		const settings = DARK_SETTINGS;
+		getColor("Key Check Note", settings, true);
+
+		// The exact key the renderer built before adjustments were configurable.
+		const legacyRangeKey = `${settings.darkSaturationMin}-${settings.darkSaturationMax}-${settings.darkLightnessMin}-${settings.darkLightnessMax}`;
+		const legacyKey = buildCacheKey(
+			settings.palette,
+			true,
+			0,
+			settings.customSeed,
+			legacyRangeKey,
+			settings.hashMode,
+			"key check note",
+		);
+		expect(textColorMap.has(legacyKey)).toBe(true);
+	});
+
+	it("non-default adjustment settings land on different keys (no stale collisions)", () => {
+		setDarkMode(true);
+		const variants = [
+			{ variantHueSpread: 20 },
+			{ variantHueJitter: 4 },
+			{ enforceContrast: false },
+			{ minContrastRatio: 6 },
+			{ repairHueShiftMax: 10 },
+			{ repairLightnessShiftMax: 2 },
+			{ darkSaturationMin: 71 },
+		] as Array<Partial<LinkColorSettings>>;
+		for (const variant of variants) {
+			textColorMap.clear();
+			colorUsageMap.clear();
+			linkPaletteIndexMap.clear();
+			resetDarkModeRevision();
+			const settings = { ...DARK_SETTINGS, ...variant };
+			getColor("Key Check Note", settings, true);
+			const legacyRangeKey = `${settings.darkSaturationMin}-${settings.darkSaturationMax}-${settings.darkLightnessMin}-${settings.darkLightnessMax}`;
+			const legacyKey = buildCacheKey(
+				settings.palette,
+				true,
+				0,
+				settings.customSeed,
+				legacyRangeKey,
+				settings.hashMode,
+				"key check note",
+			);
+			expect(textColorMap.has(legacyKey)).toBe(false);
+		}
 	});
 });
