@@ -8,7 +8,6 @@ import { applyAggressiveVariant, buildCacheKey, djb2Hash, hashStrictFull } from 
 import { contrastRatio } from "../src/color-distance";
 import {
 	clearPageColors,
-	getPageColorMap,
 	recordPageColors,
 } from "../src/page-color-registry";
 import {
@@ -392,17 +391,16 @@ describe("WCAG conformance before caching", () => {
 			? `${settings.darkSaturationMin}-${settings.darkSaturationMax}-${settings.darkLightnessMin}-${settings.darkLightnessMax}`
 			: `${settings.lightSaturationMin}-${settings.lightSaturationMax}-${settings.lightLightnessMin}-${settings.lightLightnessMax}`;
 		// Non-default band/adjustment settings get the settings tag the renderer
-		// appends BEFORE the hash-mode segment (color-core buildRangeKey).
+		// appends BEFORE the hash-mode segment. Mirrors color-core buildRangeKey
+		// exactly: only the ACTIVE theme's four band fields participate.
 		const d = DEFAULT_SETTINGS;
-		const bandsAreDefault =
-			settings.darkSaturationMin === d.darkSaturationMin &&
-			settings.darkSaturationMax === d.darkSaturationMax &&
-			settings.darkLightnessMin === d.darkLightnessMin &&
-			settings.darkLightnessMax === d.darkLightnessMax &&
-			settings.lightSaturationMin === d.lightSaturationMin &&
-			settings.lightSaturationMax === d.lightSaturationMax &&
-			settings.lightLightnessMin === d.lightLightnessMin &&
-			settings.lightLightnessMax === d.lightLightnessMax;
+		const activeBands = isDarkMode
+			? [settings.darkSaturationMin, settings.darkSaturationMax, settings.darkLightnessMin, settings.darkLightnessMax]
+			: [settings.lightSaturationMin, settings.lightSaturationMax, settings.lightLightnessMin, settings.lightLightnessMax];
+		const defaultBands = isDarkMode
+			? [d.darkSaturationMin, d.darkSaturationMax, d.darkLightnessMin, d.darkLightnessMax]
+			: [d.lightSaturationMin, d.lightSaturationMax, d.lightLightnessMin, d.lightLightnessMax];
+		const bandsAreDefault = activeBands.every((value, i) => value === defaultBands[i]);
 		const adjustmentsAreDefault =
 			settings.enforceContrast === d.enforceContrast &&
 			settings.minContrastRatio === d.minContrastRatio &&
@@ -785,6 +783,13 @@ describe("display colors (page-color registry)", () => {
 
 		expect(api.getDisplayColorForLink!("Note A")).toBeNull();
 		expect(api.getPageColors!().size).toBe(0);
+	});
+
+	it("disposed API getColorRevision returns 0", () => {
+		const plugin = makePlugin();
+		const api = createPublicApi(plugin);
+		disposeApi(api);
+		expect(api.getColorRevision!()).toBe(0);
 	});
 
 	it("API version stays 1 with the display additions", () => {

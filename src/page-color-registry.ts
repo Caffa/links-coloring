@@ -18,7 +18,7 @@ import { stripPrefix } from "./color-utils";
 import { type LinkColorSettings } from "./settings-data";
 import { LRUCache } from "./lru-cache";
 
-export interface PageColorSnapshot {
+interface PageColorSnapshot {
 	/** rawTarget.trim().toLowerCase() → painted hex. */
 	exact: Map<string, string>;
 	/** cleanLinkText(rawTarget) → painted hex (keep-first on cleaned collisions). */
@@ -61,8 +61,7 @@ function signatureOf(exact: Map<string, string>): string {
  * Record the final display colors a full-page pass painted for `sourcePath`.
  * `finalColors` maps raw link targets (as painted) to hex colors.
  * Returns true only when the page's color signature changed.
- */
-export function recordPageColors(
+ */export function recordPageColors(
 	sourcePath: string,
 	// Plain-object Records are structurally ReadonlyMaps, so both Map and
 	// Record callers type-check against this single parameter.
@@ -77,7 +76,12 @@ export function recordPageColors(
 		if (!rawTarget) continue;
 		exact.set(rawTarget.trim().toLowerCase(), hex);
 		const cleanedKey = cleanLinkText(rawTarget, settings);
-		// Keep-first: identical cleaned targets share one color by construction.
+		// Keep-first: when two raw targets clean to the same key, the first
+		// one's hex wins. NOTE this is only a best-effort fallback map: under
+		// per-page collision repair the later link may have been painted with a
+		// page-shifted variant, so the cleaned probe can inherit the FIRST
+		// same-cleaned link's color even though the exact/basename probes stay
+		// target-distinct.
 		if (!cleaned.has(cleanedKey)) cleaned.set(cleanedKey, hex);
 	}
 
@@ -106,12 +110,14 @@ export function lookupPageColor(
 	const lower = text.trim().toLowerCase();
 	const hit = snapshot.exact.get(lower);
 	if (hit !== undefined) return hit;
-	if (text.includes("/")) {
+	if (text.includes("/") || /\.md$/i.test(text)) {
 		const pathHit = snapshot.exact.get(basenameWithoutMd(lower));
 		if (pathHit !== undefined) return pathHit;
 	}
 	if (settings.ignorePrefix) {
-		const basenameOrText = text.includes("/") ? basenameWithoutMd(text) : text;
+		const basenameOrText = text.includes("/") || /\.md$/i.test(text)
+			? basenameWithoutMd(text)
+			: text;
 		const cleanedHit = snapshot.cleaned.get(cleanLinkText(basenameOrText, settings));
 		if (cleanedHit !== undefined) return cleanedHit;
 	}

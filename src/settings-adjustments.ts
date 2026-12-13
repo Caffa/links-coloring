@@ -79,7 +79,7 @@ export function renderColorAdjustmentSettings(
 			)
 			.addSlider((slider) =>
 				slider
-					.setLimits(0, 45, 2)
+					.setLimits(0, 45, 1)
 					.setValue(plugin.settings.repairHueShiftMax)
 					.setDynamicTooltip()
 					.onChange(async (value) => {

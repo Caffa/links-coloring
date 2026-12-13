@@ -26,8 +26,12 @@ import {
 	resetDarkModeRevision,
 	textColorMap,
 } from "../src/color-core";
-import { deltaE2000, srgbHexToCielab } from "../src/color-distance";
-import { repairPageColors } from "../src/page-repair";
+import { deltaE2000, srgbHexToCielab, contrastRatio } from "../src/color-distance";
+import {
+	buildVariantLadder,
+	repairPageColors,
+	THEME_BACKGROUNDS,
+} from "../src/page-repair";
 import { clearPageColors, recordPageColors } from "../src/page-color-registry";
 import { bumpIndicatorRevision } from "../src/indicators";
 import { stripPrefix } from "../src/color-utils";
@@ -825,7 +829,120 @@ describe("plugin color primitive API", () => {
 		expect(plugin.getApi().getPageColors!().get("some note")).toBe("#abcdef");
 		expect(plugin.getApi().getColorRevision!()).toBe(plugin.getColorRevision());
 	});
+
+	it("a CM6 view with no owning file never records — the active file's snapshot is untouched", async () => {
+		const { plugin, app } = await makeLoadedPlugin();
+		(app.workspace as unknown as { getActiveFile: () => unknown }).getActiveFile = () => ({
+			path: "Active.md",
+		});
+		recordPageColors("Active.md", new Map([["Pinned Note", "#abcdef"]]), plugin.settings);
+
+		// Editor view without an owning file (state.field → undefined ⇒
+		// sourcePathFromView → null): must NOT record under the active file's
+		// path (Canvas cards, plugin editors, startup views before the adapter
+		// had a file) — that would clobber the registry snapshot.
+		const ViewClass = createLinkColorViewClass(plugin, false);
+		new ViewClass(makeFakeView("Intro [[Canvas Card Note]]"));
+
+		const map = plugin.getApi().getPageColors!("Active.md");
+		expect(map.size).toBe(1);
+		expect(map.get("pinned note")).toBe("#abcdef");
+	});
+
+	it("the reading-view repair contrast gate honors a non-default minContrastRatio (3.0)", async () => {
+		// enforceContrast off: raw (sub-4.5) colors reach the repair walk, which
+		// is where a 3.0 gate actually differs from the old hardcoded 4.5.
+		const { plugin } = await makeLoadedPlugin({
+			enforceContrast: false,
+			minContrastRatio: 3.0,
+			repairDeltaEThreshold: 6,
+		});
+		const settings = plugin.settings;
+
+		// Find a near-collision pair (ΔE < 6 ⇒ repair engages) whose SECOND
+		// base's ladder has its first ΔE-clearing rung in the [3.0, 4.5)
+		// contrast band — the case where the old hardcoded 4.5 gate would pick
+		// a different rung than the new 3.0 gate.
+		const predictions = new Map<string, string>();
+		for (let i = 0; i < 400; i++) {
+			const text = `Gate Note ${i}`;
+			predictions.set(
+				text,
+				computeColorWithoutCaching(text.toLowerCase(), settings, true, settings.customSeed).color,
+			);
+		}
+		const texts = [...predictions.keys()];
+		let textA = "";
+		let textB = "";
+		let baseB = "";
+		let discriminating: string | undefined;
+		outer: for (let i = 0; i < texts.length; i++) {
+			for (let j = i + 1; j < texts.length; j++) {
+				const a = predictions.get(texts[i]!)!;
+				const b = predictions.get(texts[j]!)!;
+				if (deltaE2000(srgbHexToCielab(a), srgbHexToCielab(b)) >= 6) continue;
+				const ladder = buildVariantLadder(b.toLowerCase());
+				// The walk picks the FIRST ΔE-clearing rung passing the gate (the
+				// ladder is ΔE-ordered). Discriminating case: that first rung has
+				// contrast in [3.0, 4.5) — the new 3.0 gate accepts it where the
+				// old hardcoded 4.5 gate would reject it and pick a later rung.
+				const firstClearing = ladder.find(
+					(hex) => deltaE2000(srgbHexToCielab(hex), srgbHexToCielab(b)) >= 6,
+				);
+				const firstContrast = firstClearing
+					? contrastRatio(firstClearing, THEME_BACKGROUNDS.dark)
+					: 0;
+				if (firstClearing && firstContrast >= 3.0 && firstContrast < 4.5) {
+					textA = texts[i]!;
+					textB = texts[j]!;
+					baseB = b;
+					discriminating = firstClearing;
+					break outer;
+				}
+			}
+		}
+		expect(textB).not.toBe("");
+		expect(discriminating).toBeDefined();
+
+		// Pin both raw bases exactly like the render path (recordStats); with
+		// enforceContrast off the caches hold the raw colors.
+		expect(getColor(textA, settings, true, false, true)).toBe(predictions.get(textA));
+		expect(getColor(textB, settings, true, false, true)).toBe(baseB);
+
+		// Drive the real reading-view pass (colorLinksInElement) — dark mode is
+		// set by the shared beforeEach.
+		const processors = (
+			plugin as unknown as { markdownPostProcessors: Array<(el: unknown, ctx: unknown) => void> }
+		).markdownPostProcessors;
+		const anchors = [textA, textB].map((t) => makeAnchorStub(t));
+		processors[0]!({ querySelectorAll: () => anchors.map((a) => a.el) }, { sourcePath: "" });
+
+		const paintedA = anchors[0]!.styleCalls.find(([prop]) => prop === "color")![1];
+		const paintedB = anchors[1]!.styleCalls.find(([prop]) => prop === "color")![1];
+		expect(paintedA).toBe(predictions.get(textA)); // first keeps its base
+		// The gate-aware pick: the 3.0-passing rung, not the 4.5-degraded one.
+		expect(paintedB).toBe(discriminating);
+	});
 });
+
+/** Minimal <a> stub for driving colorLinksInElement without a DOM. */
+function makeAnchorStub(target: string) {
+	const styleCalls: Array<[prop: string, value: string, priority: string]> = [];
+	const el = {
+		getAttribute: (name: string) => (name === "data-href" ? target : null),
+		textContent: target,
+		style: {
+			setProperty: (prop: string, value: string, priority?: string) => {
+				styleCalls.push([prop, value, priority ?? ""]);
+			},
+		},
+		classList: {
+			remove: (_cls: string) => {},
+			add: (_cls: string) => {},
+		},
+	};
+	return { el, styleCalls };
+}
 
 /** Small helper for triggering the css-change handler on a loaded plugin. */
 function app_trigger_css_change(plugin: LinkColorPlugin): void {

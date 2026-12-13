@@ -329,7 +329,7 @@ export function createPublicApi(plugin: LinkColorPluginLike): LinkColorerApi {
 				// repair did not shift this link.
 				const cached = lookupCachedColor(text, settings, isDark);
 				if (cached !== undefined) return cached;
-				if (text.includes("/")) {
+				if (text.includes("/") || /\.md$/i.test(text)) {
 					const cachedBase = lookupCachedColor(
 						basenameWithoutMd(text),
 						settings,
@@ -386,7 +386,13 @@ export function createPublicApi(plugin: LinkColorPluginLike): LinkColorerApi {
 		},
 
 		getColorRevision(): number {
-			return plugin.getColorRevision?.() ?? 0;
+			try {
+				if (state.disposed) return 0;
+				return plugin.getColorRevision?.() ?? 0;
+			} catch (error) {
+				console.warn("[Link Colorer] public API getColorRevision failed:", error);
+				return 0;
+			}
 		},
 
 		getColorsForLinks(texts: string[]): Record<string, string | null> {

@@ -47,7 +47,8 @@ import {
 } from "./performance-config";
 import { LimitedSet, debounce, perfTracker } from "./performance-config";
 import {
-	MIN_CONTRAST_RATIO,
+	MAX_CONTRAST_FLOOR,
+	MIN_CONTRAST_FLOOR,
 	THEME_BACKGROUNDS,
 	repairPageColors,
 	resetPageRepairState,
@@ -143,10 +144,12 @@ function colorLinksInElement(
 			lightnessShiftMax: settings.repairLightnessShiftMax,
 			// Contrast gate only when enforcement is on: with it off, repair
 			// variants may keep the raw palette hue even when less legible.
+			// Floor is the clamped minContrastRatio setting (not a hardcoded 4.5).
 			...(settings.enforceContrast
 				? {
 						meetsContrast: (hex: string) =>
-							contrastRatio(hex, backgroundHex) >= MIN_CONTRAST_RATIO,
+							contrastRatio(hex, backgroundHex) >=
+							Math.min(MAX_CONTRAST_FLOOR, Math.max(MIN_CONTRAST_FLOOR, settings.minContrastRatio)),
 					}
 				: {}),
 		},
@@ -222,12 +225,15 @@ function observeLinksInContainer(
 	// hidden preview container holds stale rendered content that must not
 	// clobber the registry (the optional `?.` also tolerates test mocks).
 	const recording = () => recordPage && (!view || view.getMode?.() === "preview");
+	// The leaf's file changes on same-pane navigation; resolve the owning path
+	// PER PASS instead of the value captured at observer creation.
+	const currentSourcePath = () => view?.file?.path ?? sourcePath;
 	// Initial coloring pass
 	colorLinksInElement(
 		container,
 		plugin.settings,
 		plugin,
-		sourcePath,
+		currentSourcePath(),
 		applyIndicators,
 		recording(),
 	);
@@ -284,7 +290,7 @@ function observeLinksInContainer(
 				container,
 				plugin.settings,
 				plugin,
-				sourcePath,
+				currentSourcePath(),
 				applyIndicators,
 				recording(),
 			);
@@ -771,6 +777,10 @@ export default class LinkColorPlugin extends Plugin {
 	private applyColorSettingsTimer: number | null = null;
 	// Debounce timer for peer-facing page display-color notifications
 	private pageUpdateRecolorTimer: number | null = null;
+	// Sticky reason for coalesced color-settings changes: 'reroll'/'auto-reroll'
+	// outrank 'settings' so a slider drag right after a shuffle cannot
+	// downgrade the emitted reason.
+	private pendingColorSettingsReason: 'settings' | 'reroll' | 'auto-reroll' = 'settings';
 
 	/**
 	 * Notify peer plugins that a page's recorded display colors became
@@ -796,17 +806,33 @@ export default class LinkColorPlugin extends Plugin {
 	 * decorations rebuilt). Debounced: slider drags coalesce into one repaint.
 	 */
 	applyColorSettingsChange(reason: 'settings' | 'reroll' | 'auto-reroll' = 'settings'): void {
+		// Sticky reason: the strongest reason requested since the last run wins
+		// ('reroll'/'auto-reroll' outrank 'settings').
+		if (reason !== 'settings') {
+			this.pendingColorSettingsReason = reason;
+		} else if (this.applyColorSettingsTimer === null) {
+			this.pendingColorSettingsReason = 'settings';
+		}
 		if (this.applyColorSettingsTimer !== null) {
 			window.clearTimeout(this.applyColorSettingsTimer);
 		}
 		this.applyColorSettingsTimer = window.setTimeout(() => {
 			this.applyColorSettingsTimer = null;
-			void this.applyColorSettingsNow(reason);
+			this.applyColorSettingsNow(this.pendingColorSettingsReason).catch((error) => {
+				console.warn("[Link Colorer] applyColorSettingsChange failed:", error);
+			});
 		}, APPLY_COLOR_SETTINGS_DEBOUNCE_MS);
 	}
 
 	/** Un-debounced body of applyColorSettingsChange, in the documented order. */
 	private async applyColorSettingsNow(reason: 'settings' | 'reroll' | 'auto-reroll'): Promise<void> {
+		// Cancel any pending debounce: a direct call (reroll command,
+		// auto-reroll) must not race a scheduled settings run into a double
+		// cache reset / repaint.
+		if (this.applyColorSettingsTimer !== null) {
+			window.clearTimeout(this.applyColorSettingsTimer);
+			this.applyColorSettingsTimer = null;
+		}
 		await this.saveData(this.settings);
 		this.resetColorState();
 		await this.forceViewUpdate();
@@ -980,13 +1006,18 @@ export default class LinkColorPlugin extends Plugin {
 		}
 
 		this.addSettingTab(new LinkColorSettingTab(this.app, this));
-		this.editorExtension = createLinkColorExtension(this, this.isMobile);
-		this.registerEditorExtension(this.editorExtension);
 
 		// --- Gender indicators: metadata adapter + managed glyph style tag ---
+		// Constructed BEFORE the editor extension registers: buildDecorations
+		// resolves the owning file via indicatorAdapter.sourcePathFromView, so
+		// startup views building decorations must not hit a null adapter and
+		// fall through to active-file recording.
 		this.indicatorAdapter = new IndicatorAdapter(this);
 		this.indicatorAdapter.attach();
 		this.indicatorAdapter.syncSettings();
+
+		this.editorExtension = createLinkColorExtension(this, this.isMobile);
+		this.registerEditorExtension(this.editorExtension);
 
 		// --- Command: Show Link Collision Statistics ---
 		this.addCommand({
@@ -1080,6 +1111,10 @@ export default class LinkColorPlugin extends Plugin {
 				this.indicatorAdapter?.resetState();
 				// Clear precomputed files so they'll be recomputed with new theme colors
 				precomputedFiles.clear();
+				// Also drop the cooldown timestamps: without this, a theme switch
+				// inside the precompute cooldown makes precomputeFileLinkColors
+				// return early and the 'theme' recolor event fire on an empty cache.
+				lastPrecomputeTime.clear();
 				// Precompute colors for the current active file with new theme
 				// Performance: Properly await async operation to avoid race conditions
 				const activeFile = this.app.workspace.getActiveFile();
@@ -1540,15 +1575,14 @@ export default class LinkColorPlugin extends Plugin {
 		// Pre-compute priority files first so they get the best color distribution
 		await this.priorityPrecompute();
 
-		// When no priority prefix is configured, priorityPrecompute() returns
-		// early and would leave every file — including the active one —
-		// unpinned. Pin the active file's colors so repaints and the
-		// peer-facing recolor event always see a populated cache.
-		if (!this.settings.priorityFilePrefix?.trim()) {
-			const activeFile = this.app.workspace.getActiveFile();
-			if (activeFile) {
-				await precomputeFileLinkColors(activeFile, this);
-			}
+		// priorityPrecompute() covers open leaves in the ROOT workspace only:
+		// popout-window views are skipped there. Pin the active file's colors
+		// unconditionally so repaints and the peer-facing recolor event always
+		// see a populated cache (precomputeFileLinkColors dedupes via
+		// precomputedFiles + cooldown, so repeat calls are cheap).
+		const activeFile = this.app.workspace.getActiveFile();
+		if (activeFile) {
+			await precomputeFileLinkColors(activeFile, this);
 		}
 
 		if (flags.dispatch) {
@@ -2027,10 +2061,11 @@ export function createLinkColorViewClass(
 				// Owning file: the page-color registry key for this view's document
 				// (also reused for indicator resolution below). Resolved BEFORE the
 				// repair-cache reuse exit so every fresh compute records the map.
+				// NO active-file fallback: a CM6 view without an owning file
+				// (Canvas cards, plugin editors, embeds) must not record under —
+				// and clobber — the active file's registry snapshot.
 				const indicatorSourcePath =
-					plugin.indicatorAdapter?.sourcePathFromView(view) ??
-					plugin.app.workspace.getActiveFile()?.path ??
-					null;
+					plugin.indicatorAdapter?.sourcePathFromView(view) ?? null;
 				const cached = this.repairMapCache;
 				let finalColors: Map<string, string> | null = null;
 				const docChanged = update?.docChanged === true;
@@ -2118,11 +2153,13 @@ export function createLinkColorViewClass(
 							hueShiftMax: plugin.settings.repairHueShiftMax,
 							lightnessShiftMax: plugin.settings.repairLightnessShiftMax,
 							// Contrast gate only when enforcement is on (same rule as
-							// the reading-view pass in colorLinksInElement).
+							// the reading-view pass in colorLinksInElement): clamped
+							// minContrastRatio setting, not a hardcoded 4.5.
 							...(plugin.settings.enforceContrast
 								? {
 										meetsContrast: (hex: string) =>
-											contrastRatio(hex, backgroundHex) >= MIN_CONTRAST_RATIO,
+											contrastRatio(hex, backgroundHex) >=
+											Math.min(MAX_CONTRAST_FLOOR, Math.max(MIN_CONTRAST_FLOOR, plugin.settings.minContrastRatio)),
 									}
 								: {}),
 						},

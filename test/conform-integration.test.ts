@@ -273,17 +273,16 @@ function expectedCacheKey(text: string, settings: LinkColorSettings, isDarkMode:
 		? `${settings.darkSaturationMin}-${settings.darkSaturationMax}-${settings.darkLightnessMin}-${settings.darkLightnessMax}`
 		: `${settings.lightSaturationMin}-${settings.lightSaturationMax}-${settings.lightLightnessMin}-${settings.lightLightnessMax}`;
 	// Non-default band/adjustment settings get the settings tag the renderer
-	// appends BEFORE the hash-mode segment (color-core buildRangeKey).
+	// appends BEFORE the hash-mode segment. Mirrors color-core buildRangeKey
+	// exactly: only the ACTIVE theme's four band fields participate.
 	const d = DEFAULT_SETTINGS;
-	const bandsAreDefault =
-		settings.darkSaturationMin === d.darkSaturationMin &&
-		settings.darkSaturationMax === d.darkSaturationMax &&
-		settings.darkLightnessMin === d.darkLightnessMin &&
-		settings.darkLightnessMax === d.darkLightnessMax &&
-		settings.lightSaturationMin === d.lightSaturationMin &&
-		settings.lightSaturationMax === d.lightSaturationMax &&
-		settings.lightLightnessMin === d.lightLightnessMin &&
-		settings.lightLightnessMax === d.lightLightnessMax;
+	const activeBands = isDarkMode
+		? [settings.darkSaturationMin, settings.darkSaturationMax, settings.darkLightnessMin, settings.darkLightnessMax]
+		: [settings.lightSaturationMin, settings.lightSaturationMax, settings.lightLightnessMin, settings.lightLightnessMax];
+	const defaultBands = isDarkMode
+		? [d.darkSaturationMin, d.darkSaturationMax, d.darkLightnessMin, d.darkLightnessMax]
+		: [d.lightSaturationMin, d.lightSaturationMax, d.lightLightnessMin, d.lightLightnessMax];
+	const bandsAreDefault = activeBands.every((value, i) => value === defaultBands[i]);
 	const adjustmentsAreDefault =
 		settings.enforceContrast === d.enforceContrast &&
 		settings.minContrastRatio === d.minContrastRatio &&
