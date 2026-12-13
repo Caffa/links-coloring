@@ -20,11 +20,15 @@ import { LINK_COLORER_API_VERSION, buildTargetColorMap } from "../src/public-api
 import { getCurrentConfig } from "../src/performance-config";
 import {
 	colorUsageMap,
+	computeColorWithoutCaching,
 	getColor,
 	linkPaletteIndexMap,
 	resetDarkModeRevision,
 	textColorMap,
 } from "../src/color-core";
+import { deltaE2000, srgbHexToCielab } from "../src/color-distance";
+import { repairPageColors } from "../src/page-repair";
+import { clearPageColors, recordPageColors } from "../src/page-color-registry";
 import { bumpIndicatorRevision } from "../src/indicators";
 import { stripPrefix } from "../src/color-utils";
 
@@ -148,6 +152,7 @@ describe("plugin color primitive API", () => {
 		colorUsageMap.clear();
 		linkPaletteIndexMap.clear();
 		resetDarkModeRevision();
+		clearPageColors();
 		setDarkMode(true);
 		vi.stubGlobal("window", {
 			setTimeout: setTimeout.bind(globalThis),
@@ -717,6 +722,108 @@ describe("plugin color primitive API", () => {
 		const newer = plugin.getTargetColorMap();
 		expect(newer).not.toBe(stale);
 		expect(newer.get("charlie note")).toBe(plugin.getColorForLinkText("Charlie Note"));
+	});
+
+	it("reroll command fires the recolor event only after precompute repopulates the caches", async () => {
+		const { plugin, app, commands } = await makeLoadedPlugin();
+
+		// Precompute reads file content; the active file pins the cache.
+		(app.vault as unknown as { cachedRead: () => Promise<string> }).cachedRead = () =>
+			Promise.resolve("Intro [[Alice Note]]");
+		(app.workspace as unknown as { getActiveFile: () => unknown }).getActiveFile = () => ({
+			path: "Note.md",
+		});
+
+		const fired: Array<{ reason?: string; cacheSize: number }> = [];
+		app.workspace.on("link-colorer:recolor", (payload) => {
+			fired.push({
+				reason: (payload as { reason?: string } | undefined)?.reason,
+				cacheSize: textColorMap.size,
+			});
+		});
+
+		const cmd = commands.find((c) => c.id === "reroll-colors");
+		await cmd!.callback?.();
+
+		// The 'reroll' event fired exactly once, AFTER the precompute run pinned
+		// "Alice Note" (cacheSize > 0 at fire time — previously it fired while
+		// the caches were still empty).
+		const rerollEvents = fired.filter((event) => event.reason === "reroll");
+		expect(rerollEvents.length).toBe(1);
+		expect(rerollEvents[0]!.cacheSize).toBeGreaterThan(0);
+		expect(textColorMap.size).toBe(rerollEvents[0]!.cacheSize);
+	});
+
+	it("getDisplayColorForLink returns the repaired page color while getColorForLink returns the base", async () => {
+		const { plugin } = await makeLoadedPlugin();
+		const settings = plugin.settings;
+
+		// Find a deterministic near-collision pair whose repair actually shifts
+		// the second target (some hues have tiny in-gamut ladders; skip those).
+		const predictions = new Map<string, string>();
+		for (let i = 0; i < 600; i++) {
+			const text = `Pair Note ${i}`;
+			predictions.set(
+				text,
+				computeColorWithoutCaching(text.toLowerCase(), settings, true, settings.customSeed).color,
+			);
+		}
+		const texts = [...predictions.keys()];
+		let textA = "";
+		let textB = "";
+		let shifted = "";
+		outer: for (let i = 0; i < texts.length; i++) {
+			for (let j = i + 1; j < texts.length; j++) {
+				const a = predictions.get(texts[i]!)!;
+				const b = predictions.get(texts[j]!)!;
+				if (deltaE2000(srgbHexToCielab(a), srgbHexToCielab(b)) >= 12) continue;
+				const finalColors = repairPageColors([texts[i]!, texts[j]!], (t) => predictions.get(t)!, {
+					enabled: true,
+					threshold: 12,
+				});
+				const second = finalColors.get(texts[j]!)!;
+				if (second !== b) {
+					textA = texts[i]!;
+					textB = texts[j]!;
+					shifted = second;
+					break outer;
+				}
+			}
+		}
+		expect(textB).not.toBe("");
+
+		// Pin both base colors exactly like the render path does (recordStats).
+		const baseA = getColor(textA, settings, true, false, true);
+		const baseB = getColor(textB, settings, true, false, true);
+
+		expect(shifted).not.toBe(baseB); // premise: the walk really shifted B
+
+		recordPageColors(
+			"Page.md",
+			repairPageColors([textA, textB], (t) => predictions.get(t)!, {
+				enabled: true,
+				threshold: 12,
+			}),
+			settings,
+		);
+
+		const api = plugin.getApi();
+		// Base color API: the cached WCAG base.
+		expect(api.getColorForLink(textB)).toBe(baseB);
+		// Display color API: the exact repaired hex the CM6 decoration paints.
+		expect(api.getDisplayColorForLink!(textB, { sourcePath: "Page.md" })).toBe(shifted);
+		expect(api.getDisplayColorForLink!(textA, { sourcePath: "Page.md" })).toBe(baseA);
+	});
+
+	it("getPageColors mirrors the CM6-registered page map for the active file", async () => {
+		const { plugin, app } = await makeLoadedPlugin();
+		(app.workspace as unknown as { getActiveFile: () => unknown }).getActiveFile = () => ({
+			path: "Active.md",
+		});
+		recordPageColors("Active.md", new Map([["Some Note", "#abcdef"]]), plugin.settings);
+
+		expect(plugin.getApi().getPageColors!().get("some note")).toBe("#abcdef");
+		expect(plugin.getApi().getColorRevision!()).toBe(plugin.getColorRevision());
 	});
 });
 

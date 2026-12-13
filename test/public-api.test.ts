@@ -7,6 +7,11 @@ import { DEFAULT_SETTINGS, type LinkColorSettings, PALETTES } from "../src/setti
 import { applyAggressiveVariant, buildCacheKey, djb2Hash, hashStrictFull } from "../src/color-utils";
 import { contrastRatio } from "../src/color-distance";
 import {
+	clearPageColors,
+	getPageColorMap,
+	recordPageColors,
+} from "../src/page-color-registry";
+import {
 	ensureContrast,
 	MIN_CONTRAST_RATIO,
 	repairPageColors,
@@ -30,7 +35,10 @@ const DARK_SETTINGS: LinkColorSettings = {
 	customSeed: 12345,
 };
 
-function makePlugin(settings: LinkColorSettings = DARK_SETTINGS) {
+function makePlugin(
+	settings: LinkColorSettings = DARK_SETTINGS,
+	activeFilePath: string | null = null,
+) {
 	const registeredEvents: { off: () => void }[] = [];
 	const triggeredEvents: { name: string; payload: unknown }[] = [];
 	const handlers = new Map<string, Array<(...args: unknown[]) => void | Promise<void>>>();
@@ -39,6 +47,7 @@ function makePlugin(settings: LinkColorSettings = DARK_SETTINGS) {
 		settings,
 		app: {
 			workspace: {
+				getActiveFile: () => (activeFilePath ? { path: activeFilePath } : null),
 				on: (name: string, callback: (...args: unknown[]) => void | Promise<void>) => {
 					if (!handlers.has(name)) {
 						handlers.set(name, []);
@@ -644,5 +653,142 @@ describe("emitRecolorEvent", () => {
 			name: "link-colorer:recolor",
 			payload: { reason: "auto-reroll" },
 		});
+	});
+});
+
+describe("display colors (page-color registry)", () => {
+	beforeEach(() => {
+		textColorMap.clear();
+		colorUsageMap.clear();
+		linkPaletteIndexMap.clear();
+		resetDarkModeRevision();
+		clearPageColors();
+		setDarkMode(true);
+	});
+
+	afterEach(() => {
+		clearPageColors();
+		clearDocument();
+	});
+
+	it("returns the exact painted colors from the registry for a specified page", () => {
+		const plugin = makePlugin();
+		const api = createPublicApi(plugin);
+		recordPageColors(
+			"Notes/Page.md",
+			new Map([
+				["Char - Alice", "#ff0000"],
+				["Loc - Alice", "#00ff00"],
+			]),
+			DARK_SETTINGS,
+		);
+
+		// Exact targets hit even though both clean to the same prefix-stripped
+		// key ("alice") — the exact probe runs before the cleaned probe.
+		expect(api.getDisplayColorForLink!("Char - Alice", { sourcePath: "Notes/Page.md" })).toBe("#ff0000");
+		expect(api.getDisplayColorForLink!("Loc - Alice", { sourcePath: "Notes/Page.md" })).toBe("#00ff00");
+	});
+
+	it("resolves sourcePath: undefined to the active file", () => {
+		const plugin = makePlugin(DARK_SETTINGS, "Notes/Active.md");
+		const api = createPublicApi(plugin);
+		recordPageColors("Notes/Active.md", new Map([["Note A", "#aabbcc"]]), DARK_SETTINGS);
+		expect(api.getDisplayColorForLink!("Note A")).toBe("#aabbcc");
+
+		// A text the active page's snapshot does not hold falls through to the
+		// cached/deterministic path (no registry hit for it).
+		expect(api.getDisplayColorForLink!("Unrelated Note")).not.toBe("#aabbcc");
+	});
+
+	it("probe order: basename lookup for path-form text", () => {
+		const plugin = makePlugin();
+		const api = createPublicApi(plugin);
+		// The registry recorded the basename target as painted.
+		recordPageColors("Page.md", new Map([["Char - X", "#123456"]]), DARK_SETTINGS);
+		expect(
+			api.getDisplayColorForLink!("World Building/Char - X", { sourcePath: "Page.md" }),
+		).toBe("#123456");
+	});
+
+	it("falls back to the cached base color when the registry has no snapshot", () => {
+		const plugin = makePlugin();
+		const api = createPublicApi(plugin);
+		getColor("MD - Chapter One", DARK_SETTINGS, true);
+
+		// sourcePath: null skips the registry entirely → cached base color.
+		expect(api.getDisplayColorForLink!("MD - Chapter One", { sourcePath: null })).toBe(
+			api.getColorForLink("MD - Chapter One"),
+		);
+	});
+
+	it("cached-path basename fallback: multi-segment path resolves the basename's cached color", () => {
+		const plugin = makePlugin();
+		const api = createPublicApi(plugin);
+		const pinned = getColor("Simple Note", DARK_SETTINGS, true);
+
+		// "Docs/Places/Simple Note" cleans (stripPrefix "/") to
+		// "places/simple note" — a cache MISS — while the basename
+		// "Simple Note" is pinned. The fallback must find it.
+		expect(api.getDisplayColorForLink!("Docs/Places/Simple Note", { sourcePath: null })).toBe(pinned);
+	});
+
+	it("cachedOnly returns null on a total miss and the repaired color on a registry hit", () => {
+		const plugin = makePlugin();
+		const api = createPublicApi(plugin);
+
+		expect(api.getDisplayColorForLink!("Never Painted", { cachedOnly: true, sourcePath: null })).toBeNull();
+
+		recordPageColors("Page.md", new Map([["Colliding Note", "#654321"]]), DARK_SETTINGS);
+		// Registry hit precedes the cachedOnly gate.
+		expect(api.getDisplayColorForLink!("Colliding Note", { cachedOnly: true, sourcePath: "Page.md" })).toBe("#654321");
+	});
+
+	it("pure read: a full-miss display lookup never mutates caches or usage stats", () => {
+		const plugin = makePlugin();
+		const api = createPublicApi(plugin);
+
+		const color = api.getDisplayColorForLink!("Brand New Note", { sourcePath: null });
+		expect(color).toMatch(/^#[0-9a-f]{6}$/i);
+		expect(textColorMap.size).toBe(0);
+		expect(linkPaletteIndexMap.size).toBe(0);
+		expect(colorUsageMap.size).toBe(0);
+	});
+
+	it("getPageColors returns the recorded exact map (active-file default, copies)", () => {
+		const plugin = makePlugin(DARK_SETTINGS, "Notes/Active.md");
+		const api = createPublicApi(plugin);
+		recordPageColors("Notes/Active.md", new Map([["Note A", "#111111"]]), DARK_SETTINGS);
+
+		const map = api.getPageColors!();
+		expect(map.get("note a")).toBe("#111111");
+		// Copy: mutating the result must not corrupt the snapshot.
+		(map as Map<string, string>).set("note a", "#corrupted");
+		expect(api.getPageColors!().get("note a")).toBe("#111111");
+
+		expect(api.getPageColors!("Unknown.md").size).toBe(0);
+		expect(api.getPageColors!(null).size).toBe(0);
+	});
+
+	it("stub API returns the null-object display results", () => {
+		const stub = createStubApi();
+		expect(stub.getDisplayColorForLink!("anything")).toBeNull();
+		expect(stub.getDisplayColorForLink!("anything", { cachedOnly: true })).toBeNull();
+		expect(stub.getPageColors!().size).toBe(0);
+		expect(stub.getColorRevision!()).toBe(0);
+	});
+
+	it("disposed API returns null / empty map", () => {
+		const plugin = makePlugin(DARK_SETTINGS, "Notes/Active.md");
+		const api = createPublicApi(plugin);
+		recordPageColors("Notes/Active.md", new Map([["Note A", "#111111"]]), DARK_SETTINGS);
+		disposeApi(api);
+
+		expect(api.getDisplayColorForLink!("Note A")).toBeNull();
+		expect(api.getPageColors!().size).toBe(0);
+	});
+
+	it("API version stays 1 with the display additions", () => {
+		expect(createPublicApi(makePlugin()).version).toBe(1);
+		expect(createStubApi().version).toBe(1);
 	});
 });

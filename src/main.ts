@@ -53,6 +53,7 @@ import {
 	resetPageRepairState,
 } from "./page-repair";
 import { contrastRatio } from "./color-distance";
+import { clearPageColors, recordPageColors } from "./page-color-registry";
 import { IndicatorAdapter } from "./indicators-adapter";
 import {
 	INDICATOR_F_CLASS,
@@ -78,6 +79,7 @@ function colorLinksInElement(
 	plugin: LinkColorPlugin,
 	sourcePath: string | null = null,
 	applyIndicators = true,
+	recordPage = false,
 ): void {
 	const isDarkMode = document.body.classList.contains("theme-dark");
 	const isMobile = document.body.classList.contains("is-mobile");
@@ -150,6 +152,20 @@ function colorLinksInElement(
 		},
 	);
 
+	// Whole-pane Reading-View preview passes record the page's painted colors
+	// so peers can read the exact on-page colors (per-page repair included).
+	// Per-section post-processor passes and source-view observers never record:
+	// partial content would clobber the CM6 full-document registry.
+	if (recordPage && targets.length > 0 && sourcePath) {
+		const pageChanged = recordPageColors(sourcePath, finalColors, settings);
+		if (
+			pageChanged &&
+			sourcePath === (plugin.app.workspace.getActiveFile()?.path ?? null)
+		) {
+			plugin.schedulePageUpdateRecolor();
+		}
+	}
+
 	for (const { el: link, target } of collected) {
 		const color = finalColors.get(target);
 		if (!color) continue;
@@ -195,13 +211,26 @@ function observeLinksInContainer(
 	_plugin: LinkColorPlugin,
 	sourcePath: string | null = null,
 	applyIndicators = true,
+	recordPage = false,
+	view: MarkdownView | null = null,
 ): MutationObserver {
 	// Bug 8 fix: Initial coloring uses plugin.settings directly (not the captured
 	// parameter), ensuring the latest settings are always used even if they changed
 	// between observer creation and the first mutation.
 	const plugin = _plugin;
+	// Page-color recording only while the leaf actually shows Reading view: a
+	// hidden preview container holds stale rendered content that must not
+	// clobber the registry (the optional `?.` also tolerates test mocks).
+	const recording = () => recordPage && (!view || view.getMode?.() === "preview");
 	// Initial coloring pass
-	colorLinksInElement(container, plugin.settings, plugin, sourcePath, applyIndicators);
+	colorLinksInElement(
+		container,
+		plugin.settings,
+		plugin,
+		sourcePath,
+		applyIndicators,
+		recording(),
+	);
 
 	const observer = new MutationObserver((mutations) => {
 		// Performance: Filter mutations more aggressively
@@ -251,7 +280,14 @@ function observeLinksInContainer(
 		}
 		
 		if (shouldRecolor) {
-			colorLinksInElement(container, plugin.settings, plugin, sourcePath, applyIndicators);
+			colorLinksInElement(
+				container,
+				plugin.settings,
+				plugin,
+				sourcePath,
+				applyIndicators,
+				recording(),
+			);
 		}
 	});
 
@@ -317,6 +353,12 @@ let fileSwitchesSinceLastRerollCheck = 0;
 // Debounce windows for the plugin-level ordered repaints (see
 // applyColorSettingsChange / schedulePageUpdateRecolor).
 const APPLY_COLOR_SETTINGS_DEBOUNCE_MS = 120;
+// Peer notification debounce for page display-color changes (see
+// schedulePageUpdateRecolor). Emits 'page-update' ONLY — never bumps
+// colorRevision (repairMapCache keys embed getColorRevision(); a bump here
+// would invalidate every editor view's repair cache per notification,
+// causing scroll churn / invalidation loops).
+const PAGE_UPDATE_RECOLOR_DELAY_MS = 80;
 
 /**
  * Extract unique wiki-style links from a file (ASYNC VERSION)
@@ -610,6 +652,9 @@ async function precomputeFileLinkColors(
 			linkPaletteIndexMap.size !== indexCacheSize
 		) {
 			plugin.bumpColorRevision();
+			// Peer-facing signal: the active page's colors just became
+			// available — notify without touching the color revision.
+			plugin.schedulePageUpdateRecolor();
 		}
 	} catch (error) {
 		console.warn("Failed to precompute link colors:", filePath, error);
@@ -674,6 +719,9 @@ async function precomputeFileLinkColorsByFrequency(
 			linkPaletteIndexMap.size !== indexCacheSize
 		) {
 			plugin.bumpColorRevision();
+			// Peer-facing signal: the active page's colors just became
+			// available — notify without touching the color revision.
+			plugin.schedulePageUpdateRecolor();
 		}
 	} catch (error) {
 		console.warn("Failed to precompute link colors by frequency:", error);
@@ -721,6 +769,24 @@ export default class LinkColorPlugin extends Plugin {
 	private rebuilding = false;
 	// Debounce timer for color-affecting settings changes (applyColorSettingsChange)
 	private applyColorSettingsTimer: number | null = null;
+	// Debounce timer for peer-facing page display-color notifications
+	private pageUpdateRecolorTimer: number | null = null;
+
+	/**
+	 * Notify peer plugins that a page's recorded display colors became
+	 * available or changed (debounced). Emits 'page-update' ONLY — see the
+	 * PAGE_UPDATE_RECOLOR_DELAY_MS note for why this must not bump the color
+	 * revision.
+	 */
+	schedulePageUpdateRecolor(): void {
+		if (this.pageUpdateRecolorTimer !== null) {
+			window.clearTimeout(this.pageUpdateRecolorTimer);
+		}
+		this.pageUpdateRecolorTimer = window.setTimeout(() => {
+			this.pageUpdateRecolorTimer = null;
+			emitRecolorEvent(this, 'page-update');
+		}, PAGE_UPDATE_RECOLOR_DELAY_MS);
+	}
 
 	/**
 	 * Ordered repaint for a color-affecting settings change: persist the new
@@ -938,9 +1004,9 @@ export default class LinkColorPlugin extends Plugin {
 			callback: async () => {
 				const newSeed = Math.floor(Math.random() * 100000) + 1;
 				this.settings.customSeed = newSeed;
-				this.resetColorState();
-				await this.saveSettings('reroll');
-				await this.forceViewUpdate();
+				// Ordered repaint: the peer-facing event fires only after the
+				// caches repopulated (previously it fired while they were empty).
+				await this.applyColorSettingsNow('reroll');
 			},
 		});
 
@@ -1010,6 +1076,7 @@ export default class LinkColorPlugin extends Plugin {
 				textColorMap.clear();
 				linkPaletteIndexMap.clear();
 				resetPageRepairState();
+				clearPageColors();
 				this.indicatorAdapter?.resetState();
 				// Clear precomputed files so they'll be recomputed with new theme colors
 				precomputedFiles.clear();
@@ -1022,6 +1089,8 @@ export default class LinkColorPlugin extends Plugin {
 				this.app.workspace.updateOptions();
 				// Re-color reading view links with new theme
 				this.recolorAllReadingViews();
+				// Peer-facing push: theme change may recolor every link.
+				emitRecolorEvent(this, 'theme');
 			}),
 		);
 
@@ -1043,17 +1112,20 @@ export default class LinkColorPlugin extends Plugin {
 				// OPTION 1: Folder-based re-roll
 				// Re-roll when parent folder changes AND a new file is opened
 				// (not when switching between already-open tabs)
+				// Peer-facing signal moved below the precompute passes: the event
+				// previously fired while the caches were still empty.
+				let didReroll = false;
 				if (this.settings.rerollOnFileChange && parentChanged && isNewFile) {
 					// Generate a new random seed
 					const newSeed = Math.floor(Math.random() * 100000) + 1;
 					this.settings.customSeed = newSeed;
 					// Clear the color cache so new colors are generated
 					this.resetColorState();
-					emitRecolorEvent(this, 'reroll');
 					// Update tracked folder
 					currentParentFolderPath = newParentPath;
 					// Mark file as opened (after reset, since reset clears openedFiles)
 					openedFiles.add(filePath);
+					didReroll = true;
 
 					// Prioritize Chapter-prefixed files first for best color distribution
 					await this.priorityPrecompute();
@@ -1075,6 +1147,12 @@ export default class LinkColorPlugin extends Plugin {
 				// (priorityPrecompute already handles some files, but this ensures
 				// the active file is always precomputed even if no re-roll occurred)
 				await precomputeFileLinkColors(file, this);
+
+				// Deferred peer-facing signal (race fix): fires only now that the
+				// precompute passes have repopulated the caches.
+				if (didReroll) {
+					emitRecolorEvent(this, 'reroll');
+				}
 
 				// OPTION 3: Auto-reroll when too many links share same color
 				// Performance: Throttled to only check every N file switches
@@ -1141,9 +1219,7 @@ export default class LinkColorPlugin extends Plugin {
 			
 			const newSeed = Math.floor(Math.random() * 100000) + 1;
 			this.settings.customSeed = newSeed;
-			this.resetColorState();
-			await this.saveSettings('auto-reroll');
-			await this.forceViewUpdate();
+			await this.applyColorSettingsNow('auto-reroll');
 			return true;
 		}
 
@@ -1162,6 +1238,10 @@ export default class LinkColorPlugin extends Plugin {
 			window.clearTimeout(this.applyColorSettingsTimer);
 			this.applyColorSettingsTimer = null;
 		}
+		if (this.pageUpdateRecolorTimer !== null) {
+			window.clearTimeout(this.pageUpdateRecolorTimer);
+			this.pageUpdateRecolorTimer = null;
+		}
 		// Remove the public API from window so other plugins know we're gone.
 		// Hot-reload safety: guard against a different plugin owning the property.
 		const win = window as typeof window & { linkColorerApi?: LinkColorerApi };
@@ -1178,6 +1258,7 @@ export default class LinkColorPlugin extends Plugin {
 		colorUsageMap.clear();
 		linkPaletteIndexMap.clear();
 		resetPageRepairState();
+		clearPageColors();
 		this.indicatorAdapter?.dispose();
 		this.indicatorAdapter = null;
 		precomputedFiles.clear();
@@ -1214,6 +1295,8 @@ export default class LinkColorPlugin extends Plugin {
 						this,
 						sourcePath,
 						true, // markers apply in reading containers
+						true, // whole-pane Reading-View pass — record page colors
+						leaf.view,
 					);
 					this.readingViewObservers.push(observer);
 				}
@@ -1245,6 +1328,8 @@ export default class LinkColorPlugin extends Plugin {
 							this,
 							sourcePath,
 							true,
+							true,
+							leaf.view,
 						);
 						this.readingViewObservers.push(observer);
 					}
@@ -1277,8 +1362,11 @@ export default class LinkColorPlugin extends Plugin {
 				const previewEl = leaf.view.containerEl.querySelector(
 					".markdown-preview-view",
 				);
+				// Whole-pane Reading-View preview pass — record page colors only
+				// while the leaf actually shows Reading view.
+				const recordPage = leaf.view.getMode() === "preview";
 				if (previewEl) {
-					colorLinksInElement(previewEl as HTMLElement, this.settings, this, sourcePath, true);
+					colorLinksInElement(previewEl as HTMLElement, this.settings, this, sourcePath, true, recordPage);
 				}
 				const sourceEl = leaf.view.containerEl.querySelector(
 					".markdown-source-view",
@@ -1293,7 +1381,7 @@ export default class LinkColorPlugin extends Plugin {
 						".markdown-reading-view",
 					);
 					if (readingEl) {
-						colorLinksInElement(readingEl as HTMLElement, this.settings, this, sourcePath, true);
+						colorLinksInElement(readingEl as HTMLElement, this.settings, this, sourcePath, true, recordPage);
 					}
 				}
 			}
@@ -1332,6 +1420,7 @@ export default class LinkColorPlugin extends Plugin {
 		colorUsageMap.clear();
 		linkPaletteIndexMap.clear();
 		resetPageRepairState();
+		clearPageColors();
 		this.indicatorAdapter?.resetState();
 		precomputedFiles.clear();
 		// Clear precompute cooldown tracking
@@ -1662,6 +1751,7 @@ export function createLinkColorViewClass(
 					linkPaletteIndexMap.clear();
 					colorUsageMap.clear();
 					resetPageRepairState();
+					clearPageColors();
 					plugin.indicatorAdapter?.resetState();
 					// Peer-facing signal: the caches were wiped on this update, so
 					// previously fetched color maps (and the memo behind
@@ -1934,6 +2024,13 @@ export function createLinkColorViewClass(
 				// indicator class sync) always run — the cache only short-circuits
 				// the repairPageColors walk. The key is read AFTER the record loop
 				// so pins made by this very build are absorbed into the key.
+				// Owning file: the page-color registry key for this view's document
+				// (also reused for indicator resolution below). Resolved BEFORE the
+				// repair-cache reuse exit so every fresh compute records the map.
+				const indicatorSourcePath =
+					plugin.indicatorAdapter?.sourcePathFromView(view) ??
+					plugin.app.workspace.getActiveFile()?.path ??
+					null;
 				const cached = this.repairMapCache;
 				let finalColors: Map<string, string> | null = null;
 				const docChanged = update?.docChanged === true;
@@ -2035,10 +2132,26 @@ export function createLinkColorViewClass(
 						colors: finalColors,
 						linkPositions: scan.positions,
 					};
+					// Record the page's painted colors for peer display-color
+					// lookups; notify peers (debounced) when the ACTIVE page's map
+					// changed. Repaired variants are display-only: this registry is
+					// the only place the full-document repaired map is stored.
+					if (indicatorSourcePath) {
+						const pageChanged = recordPageColors(
+							indicatorSourcePath,
+							finalColors,
+							plugin.settings,
+						);
+						if (
+							pageChanged &&
+							indicatorSourcePath ===
+								(plugin.app.workspace.getActiveFile()?.path ?? null)
+						) {
+							plugin.schedulePageUpdateRecolor();
+						}
+					}
 				}
 
-				// Gender-indicator source path: the owning file for link resolution.
-				const indicatorSourcePath = plugin.indicatorAdapter?.sourcePathFromView(view) ?? null;
 
 				// Completed targets of this build: a map miss for one of these is
 				// a pathological parse (skip), while a miss for anything else is

@@ -43,6 +43,7 @@ import {
 	resetPageRepairState,
 	THEME_BACKGROUNDS,
 } from "../src/page-repair";
+import { clearPageColors, recordPageColors } from "../src/page-color-registry";
 
 const MANIFEST = JSON.parse(
 	readFileSync(new URL("../manifest.json", import.meta.url), "utf8"),
@@ -325,6 +326,7 @@ describe("conformance at the real main.ts call sites (light theme, cap-exhausted
 		linkPaletteIndexMap.clear();
 		resetDarkModeRevision();
 		resetPageRepairState();
+		clearPageColors();
 		treeHolder.tree = { iterate: () => {} }; // safe default
 		setDarkMode(false);
 		vi.stubGlobal("window", {
@@ -439,5 +441,34 @@ describe("conformance at the real main.ts call sites (light theme, cap-exhausted
 		expect(linkPaletteIndexMap.size).toBe(0);
 		// Cap-exhausted premise: a second ensureContrast WOULD shift again.
 		expect(ensureContrast(painted, THEME_BACKGROUNDS.light)).not.toBe(painted);
+	});
+
+	it("partial post-processor passes never overwrite the CM6-registered page map", async () => {
+		// What the CM6 full-document buildDecorations pass recorded.
+		recordPageColors(
+			"Page.md",
+			new Map([
+				["Full Note A", "#112233"],
+				["Full Note B", "#445566"],
+			]),
+			LIGHT_CAP_SETTINGS,
+		);
+		const { plugin } = await makeLoadedPlugin(LIGHT_CAP_SETTINGS);
+		const processors = (
+			plugin as unknown as { markdownPostProcessors: Array<(el: unknown, ctx: unknown) => void> }
+		).markdownPostProcessors;
+		expect(processors.length).toBeGreaterThan(0);
+
+		// A per-section pass receives ONE link — this must color it but never
+		// record (recordPage defaults false for post-processor passes).
+		const anchor = makeAnchorStub("Full Note A");
+		const container = { querySelectorAll: () => [anchor.el] };
+		processors[0]!(container, { sourcePath: "Page.md" });
+		expect(anchor.styleCalls.find(([prop]) => prop === "color")).toBeDefined();
+
+		// The registry still holds exactly the CM6 full-document map.
+		expect(plugin.api?.getPageColors?.("Page.md")?.size).toBe(2);
+		expect(plugin.api?.getDisplayColorForLink?.("Full Note B", { sourcePath: "Page.md" })).toBe("#445566");
+		expect(plugin.api?.getDisplayColorForLink?.("Full Note A", { sourcePath: "Page.md" })).toBe("#112233");
 	});
 });
