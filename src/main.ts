@@ -314,6 +314,10 @@ const PARSE_RETRY_MAX = 20; // worst case ~4s of retries, then give up
 // Counter for auto-reroll check throttling
 let fileSwitchesSinceLastRerollCheck = 0;
 
+// Debounce windows for the plugin-level ordered repaints (see
+// applyColorSettingsChange / schedulePageUpdateRecolor).
+const APPLY_COLOR_SETTINGS_DEBOUNCE_MS = 120;
+
 /**
  * Extract unique wiki-style links from a file (ASYNC VERSION)
  * Returns link targets (the text inside [[...]])
@@ -715,6 +719,33 @@ export default class LinkColorPlugin extends Plugin {
 	private recolorDebounceTimer: number | null = null;
 	// Guard against overlapping rebuildLinkColorStats invocations
 	private rebuilding = false;
+	// Debounce timer for color-affecting settings changes (applyColorSettingsChange)
+	private applyColorSettingsTimer: number | null = null;
+
+	/**
+	 * Ordered repaint for a color-affecting settings change: persist the new
+	 * settings, wipe and rebuild the color state, force every repaint surface,
+	 * and only THEN fire the peer-facing recolor event — so peers never read an
+	 * empty or intermediate cache (the event previously fired before the CM6
+	 * decorations rebuilt). Debounced: slider drags coalesce into one repaint.
+	 */
+	applyColorSettingsChange(reason: 'settings' | 'reroll' | 'auto-reroll' = 'settings'): void {
+		if (this.applyColorSettingsTimer !== null) {
+			window.clearTimeout(this.applyColorSettingsTimer);
+		}
+		this.applyColorSettingsTimer = window.setTimeout(() => {
+			this.applyColorSettingsTimer = null;
+			void this.applyColorSettingsNow(reason);
+		}, APPLY_COLOR_SETTINGS_DEBOUNCE_MS);
+	}
+
+	/** Un-debounced body of applyColorSettingsChange, in the documented order. */
+	private async applyColorSettingsNow(reason: 'settings' | 'reroll' | 'auto-reroll'): Promise<void> {
+		await this.saveData(this.settings);
+		this.resetColorState();
+		await this.forceViewUpdate();
+		emitRecolorEvent(this, reason);
+	}
 
 	/**
 	 * Return the stable public API for other plugins.
@@ -1127,6 +1158,10 @@ export default class LinkColorPlugin extends Plugin {
 			window.clearTimeout(this.recolorDebounceTimer);
 			this.recolorDebounceTimer = null;
 		}
+		if (this.applyColorSettingsTimer !== null) {
+			window.clearTimeout(this.applyColorSettingsTimer);
+			this.applyColorSettingsTimer = null;
+		}
 		// Remove the public API from window so other plugins know we're gone.
 		// Hot-reload safety: guard against a different plugin owning the property.
 		const win = window as typeof window & { linkColorerApi?: LinkColorerApi };
@@ -1415,6 +1450,17 @@ export default class LinkColorPlugin extends Plugin {
 	}) {
 		// Pre-compute priority files first so they get the best color distribution
 		await this.priorityPrecompute();
+
+		// When no priority prefix is configured, priorityPrecompute() returns
+		// early and would leave every file — including the active one —
+		// unpinned. Pin the active file's colors so repaints and the
+		// peer-facing recolor event always see a populated cache.
+		if (!this.settings.priorityFilePrefix?.trim()) {
+			const activeFile = this.app.workspace.getActiveFile();
+			if (activeFile) {
+				await precomputeFileLinkColors(activeFile, this);
+			}
+		}
 
 		if (flags.dispatch) {
 			// Nudge every open CodeMirror editor with an empty transaction. It

@@ -1,7 +1,6 @@
 import { type App, PluginSettingTab, Setting } from "obsidian";
 import type LinkColorPlugin from "./main";
 import { CollisionModal } from "./ui/collision-modal";
-import { emitRecolorEvent } from "./public-api";
 
 
 import {
@@ -10,7 +9,7 @@ import {
 	type IndicatorGlyphStyleId,
 } from "./settings-data";
 import { INDICATOR_GLYPH_PRESETS } from "./indicators";
-import { MAX_REPAIR_THRESHOLD, MIN_REPAIR_THRESHOLD } from "./page-repair";
+import { renderColorAdjustmentSettings } from "./settings-adjustments";
 
 export {
 	PALETTES,
@@ -78,7 +77,7 @@ export class LinkColorSettingTab extends PluginSettingTab {
 					.setValue(this.plugin.settings.palette)
 					.onChange(async (value) => {
 						this.plugin.settings.palette = value;
-						await this.plugin.saveSettings();
+						this.plugin.applyColorSettingsChange();
 						this.updatePreview();
 					});
 			});
@@ -111,7 +110,7 @@ export class LinkColorSettingTab extends PluginSettingTab {
 				.onChange(async (value) => {
 					this.plugin.settings.hashMode = value as HashMode;
 					this.updateHashModeDescription(hashModeDesc);
-					await this.plugin.saveSettings();
+					this.plugin.applyColorSettingsChange();
 				});
 		});
 
@@ -123,7 +122,7 @@ export class LinkColorSettingTab extends PluginSettingTab {
 					.setValue(this.plugin.settings.ignorePrefix)
 					.onChange(async (value) => {
 						this.plugin.settings.ignorePrefix = value;
-						await this.plugin.saveSettings();
+						this.plugin.applyColorSettingsChange();
 					}),
 			);
 
@@ -138,13 +137,12 @@ export class LinkColorSettingTab extends PluginSettingTab {
 				btn
 					.setButtonText("Shuffle all colors")
 					.setTooltip("Pick a random seed to assign new colors to all links")
-					.onClick(async () => {
-						const newSeed = Math.floor(Math.random() * 100000) + 1;
-						this.plugin.settings.customSeed = newSeed;
-						this.plugin.resetColorState();
+					.onClick(() => {
+						// Ordered repaint via applyColorSettingsChange: the peer-facing
+						// recolor event fires only after the caches repopulated.
+						this.plugin.settings.customSeed = Math.floor(Math.random() * 100000) + 1;
+						this.plugin.applyColorSettingsChange('reroll');
 						this.display();
-						await this.plugin.saveSettings('reroll');
-						await this.plugin.forceViewUpdate();
 					}),
 			)
 			.addButton((btn) =>
@@ -152,11 +150,10 @@ export class LinkColorSettingTab extends PluginSettingTab {
 					.setButtonText("Reset color cache")
 					.setTooltip("Clear all cached colors and regenerate")
 					.setWarning()
-					.onClick(async () => {
-						this.plugin.resetColorState();
-						emitRecolorEvent(this.plugin, 'reroll');
+					.onClick(() => {
+						// Same ordered repaint as shuffling (reason stays 'reroll').
+						this.plugin.applyColorSettingsChange('reroll');
 						this.display();
-						await this.plugin.forceViewUpdate();
 					}),
 			);
 
@@ -183,35 +180,9 @@ export class LinkColorSettingTab extends PluginSettingTab {
 					}),
 			);
 
-		new Setting(containerEl)
-			.setName("Repair collisions between links on the same page")
-			.setDesc(
-				"If two different links on one page get colors too close to tell apart, the later link shifts to a nearby shade so both stay distinct.",
-			)
-			.addToggle((toggle) =>
-				toggle
-					.setValue(this.plugin.settings.pageCollisionRepair)
-					.onChange(async (value) => {
-						this.plugin.settings.pageCollisionRepair = value;
-						await this.plugin.saveSettings();
-					}),
-			);
-
-		new Setting(containerEl)
-			.setName("Collision distinctness floor (ΔE00)")
-			.setDesc(
-				"How different two link colors on one page must look (CIEDE2000). Higher is easier to tell apart but shifts more colors.",
-			)
-			.addSlider((slider) =>
-				slider
-					.setLimits(MIN_REPAIR_THRESHOLD, MAX_REPAIR_THRESHOLD, 1)
-					.setValue(this.plugin.settings.repairDeltaEThreshold)
-					.setDynamicTooltip()
-					.onChange(async (value) => {
-						this.plugin.settings.repairDeltaEThreshold = value;
-						await this.plugin.saveSettings();
-					}),
-			);
+		renderColorAdjustmentSettings(containerEl, this.plugin, () => {
+			this.plugin.applyColorSettingsChange();
+		}, () => this.display());
 
 		new Setting(containerEl)
 			.setName("Folder-based color consistency")
