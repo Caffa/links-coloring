@@ -346,6 +346,12 @@ let colorResetGeneration = 0;
 // view update must run once per mode change, not once per view instance.
 let wipedHashMode: HashMode | null = null;
 
+// Memo cache for Decoration.mark instances keyed on the full spec string
+// (`style|class`) so identical pending decorations reuse one instance instead
+// of allocating per build. Cleared on overflow (cap) and on hash-mode wipe.
+const DECORATION_MEMO_CAP = 512;
+const decorationMemo = new Map<string, Decoration>();
+
 // Mobile fix: CM6 parses only an initial window (~3000 chars) eagerly, so the
 // first buildDecorations() can run against an incomplete syntax tree and
 // produce (near-)empty decorations that never refresh if no transaction
@@ -1787,6 +1793,7 @@ export function createLinkColorViewClass(
 					resetPageRepairState();
 					clearPageColors();
 					plugin.indicatorAdapter?.resetState();
+					decorationMemo.clear();
 					// Peer-facing signal: the caches were wiped on this update, so
 					// previously fetched color maps (and the memo behind
 					// getTargetColorMap) must be rebuilt.
@@ -1799,17 +1806,20 @@ export function createLinkColorViewClass(
 				// `treeChanged`: the background parser finished/advanced without any
 				// transaction (docChanged/viewportChanged both false when it does),
 				// so decorations built against a partial tree would otherwise never
-				// refresh.
-				const treeChanged = syntaxTree(update.startState) !== syntaxTree(update.state);
-				const shouldRebuild =
+				// refresh. Evaluated lazily: only pay the two syntaxTree() calls
+				// when none of the primary signals already force a rebuild.
+				const primaryRebuild =
 					update.docChanged ||
 					update.viewportChanged ||
 					seedChanged ||
 					hashModeChanged ||
 					indicatorRevisionChanged ||
 					resetGenerationChanged ||
-					update.focusChanged ||
-					treeChanged;
+					update.focusChanged;
+				const treeChanged = primaryRebuild
+					? false
+					: syntaxTree(update.startState) !== syntaxTree(update.state);
+				const shouldRebuild = primaryRebuild || treeChanged;
 				
 				if (shouldRebuild) {
 					const next = this.buildDecorations(update.view, update);
@@ -1941,7 +1951,10 @@ export function createLinkColorViewClass(
 						to,
 						enter: (node) => {
 							const type = node.type.name;
-							const text = view.state.sliceDoc(node.from, node.to);
+							const text =
+								type.includes("formatting") || inLink
+									? view.state.sliceDoc(node.from, node.to)
+									: "";
 
 							// 1. Detect Link Start
 							if (type.includes("formatting-link-start")) {
@@ -2216,17 +2229,23 @@ export function createLinkColorViewClass(
 								indicatorSourcePath,
 							) ?? ""
 						: "";
-					builder.add(
-						deco.from,
-						deco.to,
-						Decoration.mark({
+					const style = generateStyleString(color, plugin.settings);
+					const className = `${deco.isAlias ? "consistent-link-alias" : "consistent-link-target"}${indicatorClass ? ` ${indicatorClass}` : ""}`;
+					const memoKey = `${style}|${className}`;
+					let decoration = decorationMemo.get(memoKey);
+					if (!decoration) {
+						decoration = Decoration.mark({
 							attributes: {
-								style: generateStyleString(color, plugin.settings),
+								style,
 							},
-							class:
-								`${deco.isAlias ? "consistent-link-alias" : "consistent-link-target"}${indicatorClass ? ` ${indicatorClass}` : ""}`,
-						}),
-					);
+							class: className,
+						});
+						if (decorationMemo.size >= DECORATION_MEMO_CAP) {
+							decorationMemo.clear();
+						}
+						decorationMemo.set(memoKey, decoration);
+					}
+					builder.add(deco.from, deco.to, decoration);
 				}
 
 				// Peer-facing signal: a completed link was recorded into the
