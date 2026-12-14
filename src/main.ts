@@ -359,6 +359,10 @@ const decorationMemo = new Map<string, Decoration>();
 const PARSE_RETRY_DELAY_MS = 200;
 const PARSE_RETRY_MAX = 20; // worst case ~4s of retries, then give up
 
+// Off-paint-path rescan delay for indicator/peer-revision rebuilds
+// whose repair cache would otherwise force a synchronous full-doc rescan.
+const DEFERRED_REBUILD_DELAY_MS = 200;
+
 // Counter for auto-reroll check throttling
 let fileSwitchesSinceLastRerollCheck = 0;
 
@@ -1740,6 +1744,8 @@ export function createLinkColorViewClass(
 			decorations: DecorationSet;
 			private parseRetryTimer: number | null = null;
 			private parseRetries = 0;
+			private deferredRebuildTimer: number | null = null;
+			private deferredRebuildGeneration = 0;
 			// Per-instance paint tracking: the values this instance last painted
 			// with. Module-level sentinels were consumed by the first view's
 			// update(), leaving every other view stale until a real transaction.
@@ -1820,19 +1826,87 @@ export function createLinkColorViewClass(
 					? false
 					: syntaxTree(update.startState) !== syntaxTree(update.state);
 				const shouldRebuild = primaryRebuild || treeChanged;
-				
+
+				// Defer indicator/peer-revision rebuilds that would force a
+				// synchronous full-doc rescan off the paint path. Keep everything
+				// load-bearing (doc/viewport/seed/focus/hashMode/
+				// resetGeneration) synchronous. A coincident tree advance is
+				// absorbed into the fire-time build: treeChanged is forced false
+				// whenever primaryRebuild is true, and the fire paints against
+				// the fresher tree, so there is no need to drop deferral for it.
+				const indicatorOnlyRebuild =
+					indicatorRevisionChanged &&
+					!update.docChanged &&
+					!update.viewportChanged &&
+					!seedChanged &&
+					!hashModeChanged &&
+					!resetGenerationChanged &&
+					!update.focusChanged;
+				let deferRescan = false;
+				if (indicatorOnlyRebuild) {
+					const cached = this.repairMapCache;
+					const candidateKey = buildRepairCacheKey(
+						update.view.state.doc.length,
+						plugin.settings.customSeed,
+						plugin.settings.hashMode,
+						plugin.getColorRevision(),
+						document.body.classList.contains("theme-dark"),
+						plugin.settings.pageCollisionRepair,
+						plugin.settings.repairDeltaEThreshold,
+						plugin.settings.repairHueShiftMax,
+						plugin.settings.repairLightnessShiftMax,
+						plugin.settings.enforceContrast,
+						plugin.settings.minContrastRatio,
+					);
+					if (!cached || cached.key !== candidateKey) {
+						deferRescan = true;
+					}
+				}
+
 				if (shouldRebuild) {
-					const next = this.buildDecorations(update.view, update);
-					// Decoration churn guard: when a rebuild produced equivalent
-					// content (no-op signals like focusChanged or an absorbed tree
-					// advance), keep the PREVIOUS DecorationSet instance — CM6 then
-					// reuses the existing mark nodes instead of replacing them
-					// under the scroll anchor. Doc changes always replace.
-					// (Equality is decorationsEquivalent's Decoration.eq compare —
-					// the same tagName + attribute-VALUES check CM6 applies for
-					// mark DOM-node reuse.)
-					if (update.docChanged || !decorationsEquivalent(next, this.decorations)) {
-						this.decorations = next;
+					// Coalesce, don't re-arm: while an indicator-only deferral is
+					// pending, lastKnown stays stale, so EVERY update re-enters
+					// here with the same mismatch; cancelling + re-arming per
+					// update made weak traffic (selection moves, peer flagless
+					// dispatches) postpone the repaint indefinitely. A stronger
+					// rebuild (doc/viewport/focus/...) supersedes.
+					if (
+						this.deferredRebuildTimer !== null &&
+						!deferRescan
+					) {
+						window.clearTimeout(this.deferredRebuildTimer);
+						this.deferredRebuildTimer = null;
+						this.deferredRebuildGeneration++;
+					}
+					if (deferRescan) {
+						// Keep the previous DecorationSet and schedule one deferred
+						// rescan + dispatch off the paint path.
+						if (this.deferredRebuildTimer === null) {
+							this.deferredRebuildGeneration++;
+							const generation = this.deferredRebuildGeneration;
+							const capturedView = update.view;
+							this.deferredRebuildTimer = window.setTimeout(
+								() =>
+									this.runDeferredRebuild(
+										capturedView,
+										generation,
+									),
+								DEFERRED_REBUILD_DELAY_MS,
+							);
+						}
+					} else {
+						const next = this.buildDecorations(update.view, update);
+						// Decoration churn guard: when a rebuild produced equivalent
+						// content (no-op signals like focusChanged or an absorbed tree
+						// advance), keep the PREVIOUS DecorationSet instance — CM6 then
+						// reuses the existing mark nodes instead of replacing them
+						// under the scroll anchor. Doc changes always replace.
+						// (Equality is decorationsEquivalent's Decoration.eq compare —
+						// the same tagName + attribute-VALUES check CM6 applies for
+						// mark DOM-node reuse.)
+						if (update.docChanged || !decorationsEquivalent(next, this.decorations)) {
+							this.decorations = next;
+						}
 					}
 					// Debug: Log decoration rebuild on mobile
 					if (isMobile && update.docChanged) {
@@ -1857,6 +1931,38 @@ export function createLinkColorViewClass(
 					window.clearTimeout(this.parseRetryTimer);
 					this.parseRetryTimer = null;
 				}
+				if (this.deferredRebuildTimer !== null) {
+					window.clearTimeout(this.deferredRebuildTimer);
+					this.deferredRebuildTimer = null;
+				}
+				this.deferredRebuildGeneration++;
+			}
+
+			/**
+			 * Fire the deferred rescan: repaint against current state and force
+			 * the repaint via a flagless dispatch. Mid-IME compositions are
+			 * retried, never built into (same policy as scheduleParseRetry); a
+			 * generation mismatch means a sync rebuild superseded the queued work.
+			 */
+			private runDeferredRebuild(
+				view: EditorView,
+				generation: number,
+			): void {
+				if (generation !== this.deferredRebuildGeneration) return;
+				if (!view.dom || !view.dom.isConnected) return;
+				if (view.composing) {
+					this.deferredRebuildTimer = window.setTimeout(
+						() => this.runDeferredRebuild(view, generation),
+						DEFERRED_REBUILD_DELAY_MS,
+					);
+					return;
+				}
+				this.deferredRebuildTimer = null;
+				const next = this.buildDecorations(view, null);
+				if (!decorationsEquivalent(next, this.decorations)) {
+					this.decorations = next;
+				}
+				view.dispatch({});
 			}
 
 			/**

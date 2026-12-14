@@ -248,6 +248,27 @@ interface DriveFlags {
 	}>;
 }
 
+function manualTimerWindow() {
+	const pending = new Set<{ fn: () => void; cancelled: boolean }>();
+	return {
+		pending,
+		setTimeout: (fn: () => void) => {
+			const t = { fn, cancelled: false };
+			pending.add(t);
+			return t;
+		},
+		clearTimeout: (t: { cancelled: boolean }) => {
+			t.cancelled = true;
+		},
+		flush: () => {
+			const armed = [...pending].filter((t) => !t.cancelled);
+			pending.clear();
+			for (const t of armed) t.fn();
+			return armed.length;
+		},
+	};
+}
+
 /** Drive the real view-plugin update() with a flagless/flagged fake update. */
 function driveUpdate(
 	view: { update: (u: ViewUpdate) => void },
@@ -692,5 +713,128 @@ describe("scroll stability (repair cache, identity guard, refresh split)", () =>
 		// filter counterpart is tested above).
 		expect(INDICATOR_F_CLASS).toBe("lc-ind-f");
 		expect(INDICATOR_M_CLASS).toBe("lc-ind-m");
+	});
+
+	// --- deferred rebuild coalescing / churn / composing ---
+
+	it("deferred rebuild: mismatch defers, then flush paints once", async () => {
+		const manual = manualTimerWindow();
+		vi.stubGlobal("window", manual);
+		const { plugin } = await makeLoadedPlugin();
+		const docText = "Intro [[Alice]] tail";
+		getColor("Alice", plugin.settings, true);
+		treeHolder.tree = linkTreeFor(docText);
+		const ViewClass = createLinkColorViewClass(plugin, false);
+		const fakeView = Object.assign(makeFakeView(docText), {
+			dom: { isConnected: true },
+			composing: false,
+			dispatch: vi.fn(),
+		}) as unknown as EditorView;
+		const view = new ViewClass(fakeView);
+		const buildSpy = vi.spyOn(
+			view as unknown as { buildDecorations: (v: EditorView, u: unknown) => unknown },
+			"buildDecorations",
+		);
+
+		bumpIndicatorRevision();
+		plugin.bumpColorRevision();
+		driveUpdate(view, fakeView, {});
+		expect(manual.pending.size).toBe(1);
+
+		const flushed = manual.flush();
+		expect(flushed).toBe(1);
+		expect(buildSpy).toHaveBeenCalled();
+		expect((fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch).toHaveBeenCalledTimes(1);
+	});
+
+	it("deferred rebuild: weak traffic coalesces into one armed timer", async () => {
+		const manual = manualTimerWindow();
+		vi.stubGlobal("window", manual);
+		const { plugin } = await makeLoadedPlugin();
+		const docText = "Intro [[Alice]] tail";
+		getColor("Alice", plugin.settings, true);
+		treeHolder.tree = linkTreeFor(docText);
+		const ViewClass = createLinkColorViewClass(plugin, false);
+		const fakeView = Object.assign(makeFakeView(docText), {
+			dom: { isConnected: true },
+			composing: false,
+			dispatch: vi.fn(),
+		}) as unknown as EditorView;
+		const view = new ViewClass(fakeView);
+
+		bumpIndicatorRevision();
+		plugin.bumpColorRevision();
+		driveUpdate(view, fakeView, {});
+		// Repeated weak (indicator-only) updates before flush must not re-arm.
+		driveUpdate(view, fakeView, {});
+		driveUpdate(view, fakeView, {});
+		expect(manual.pending.size).toBe(1);
+	});
+
+	it("deferred rebuild: a sync (docChanged) rebuild cancels the pending deferral", async () => {
+		const manual = manualTimerWindow();
+		vi.stubGlobal("window", manual);
+		const { plugin } = await makeLoadedPlugin();
+		const docText = "Intro [[Alice]] tail";
+		getColor("Alice", plugin.settings, true);
+		treeHolder.tree = linkTreeFor(docText);
+		const ViewClass = createLinkColorViewClass(plugin, false);
+		const fakeView = Object.assign(makeFakeView(docText), {
+			dom: { isConnected: true },
+			composing: false,
+			dispatch: vi.fn(),
+		}) as unknown as EditorView;
+		const view = new ViewClass(fakeView);
+
+		bumpIndicatorRevision();
+		plugin.bumpColorRevision();
+		driveUpdate(view, fakeView, {});
+		expect(manual.pending.size).toBe(1);
+
+		// A docChanged update supersedes: cancels the timer and builds sync.
+		const docText2 = "Intro [[Bobby]] tail";
+		treeHolder.tree = linkTreeFor(docText2);
+		driveUpdate(view, fakeView, { docChanged: true });
+
+		const flushed = manual.flush();
+		expect(flushed).toBe(0);
+		expect(
+			(fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch,
+		).not.toHaveBeenCalled();
+	});
+
+	it("deferred rebuild: composing at fire time reschedules, then fires when clear", async () => {
+		const manual = manualTimerWindow();
+		vi.stubGlobal("window", manual);
+		const { plugin } = await makeLoadedPlugin();
+		const docText = "Intro [[Alice]] tail";
+		getColor("Alice", plugin.settings, true);
+		treeHolder.tree = linkTreeFor(docText);
+		const ViewClass = createLinkColorViewClass(plugin, false);
+		const fakeView = Object.assign(makeFakeView(docText), {
+			dom: { isConnected: true },
+			composing: true,
+			dispatch: vi.fn(),
+		}) as unknown as EditorView;
+		const view = new ViewClass(fakeView);
+
+		bumpIndicatorRevision();
+		plugin.bumpColorRevision();
+		driveUpdate(view, fakeView, {});
+		expect(manual.pending.size).toBe(1);
+
+		// Fire while composing: rescheduled, no dispatch.
+		manual.flush();
+		expect(
+			(fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch,
+		).not.toHaveBeenCalled();
+		expect(manual.pending.size).toBe(1);
+
+		// Clear composing; next flush fires and dispatches.
+		fakeView.composing = false;
+		manual.flush();
+		expect(
+			(fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch,
+		).toHaveBeenCalledTimes(1);
 	});
 });
