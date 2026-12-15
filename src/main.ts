@@ -363,6 +363,11 @@ const PARSE_RETRY_MAX = 20; // worst case ~4s of retries, then give up
 // whose repair cache would otherwise force a synchronous full-doc rescan.
 const DEFERRED_REBUILD_DELAY_MS = 200;
 
+// Mobile-only scroll-idle wake-up: Obsidian's LP parser defers new lines
+// until a tap; a flagless dispatch nudges a widget pass after scroll stops.
+const SCROLL_IDLE_WAKE_DELAY_MS = 200;
+const WAKE_ECHO_SUPPRESS_MS = 50;
+
 // Counter for auto-reroll check throttling
 let fileSwitchesSinceLastRerollCheck = 0;
 
@@ -779,6 +784,8 @@ export default class LinkColorPlugin extends Plugin {
 	private readingViewObservers: MutationObserver[] = [];
 	// Whether the plugin is running on Obsidian Mobile
 	private isMobile: boolean;
+	// Whether plugin is enabled/loaded (for mobile scroll-wake guard).
+	public enabled: boolean = true;
 	// Debounce timer for mobile-optimized recoloring
 	private recolorDebounceTimer: number | null = null;
 	// Guard against overlapping rebuildLinkColorStats invocations
@@ -998,6 +1005,9 @@ export default class LinkColorPlugin extends Plugin {
 	}
 
 	async onload() {
+		// Self-heal instance reuse: a prior onunload() may have left this
+		// instance flagged disabled.
+		this.enabled = true;
 		await this.loadSettings();
 
 		// --- Public API (shared with window so other plugins can poll) ---
@@ -1272,6 +1282,8 @@ export default class LinkColorPlugin extends Plugin {
 	}
 
 	onunload() {
+		// Mark plugin as disabled so in-flight mobile wake timers bail out.
+		this.enabled = false;
 		// Disconnect all MutationObservers
 		this.disconnectReadingViewObservers();
 		// Clear any pending debounce timers
@@ -1746,6 +1758,8 @@ export function createLinkColorViewClass(
 			private parseRetries = 0;
 			private deferredRebuildTimer: number | null = null;
 			private deferredRebuildGeneration = 0;
+			private scrollWakeTimer: number | null = null;
+private lastWakeDispatchAt = 0;
 			// Per-instance paint tracking: the values this instance last painted
 			// with. Module-level sentinels were consumed by the first view's
 			// update(), leaving every other view stale until a real transaction.
@@ -1924,6 +1938,44 @@ export function createLinkColorViewClass(
 				// (buildDecorations): only a build actually paints with new
 				// values, and constructor, update(), and parse-retry builds all
 				// flow through there.
+
+				// Mobile-only scroll-idle wake-up: each viewport change restarts
+				// the wake window, so the nudge fires once scrolling truly settles.
+				// Mid-fling viewport changes clear-and-rearm; no dispatch happens
+				// until scrolling stops. (Re-arming is intentional for the wake timer:
+				// settling, not the first idle moment, is the goal.)
+				if (isMobile && update.viewportChanged) {
+					// the wake dispatch itself might echo a viewport recompute;
+					// suppress re-arming that heartbeat.
+					const wakeEchoOnlyViewport =
+						!update.docChanged &&
+						!update.focusChanged &&
+						!seedChanged &&
+						!hashModeChanged &&
+						!indicatorRevisionChanged &&
+						!resetGenerationChanged;
+					if (
+						!(
+							wakeEchoOnlyViewport &&
+							Date.now() - this.lastWakeDispatchAt < WAKE_ECHO_SUPPRESS_MS
+						)
+					) {
+						if (this.scrollWakeTimer !== null) {
+							window.clearTimeout(this.scrollWakeTimer);
+							this.scrollWakeTimer = null;
+						}
+						const wakeView = update.view;
+						this.scrollWakeTimer = window.setTimeout(() => {
+							this.scrollWakeTimer = null;
+							// composition suppression is an intentional drop (no reschedule) — ongoing typing emits docChanged transactions the sync path paints anyway (mirrors parse-retry policy without the retry).
+							if (wakeView.composing) return;
+							if (!wakeView.dom || !wakeView.dom.isConnected) return;
+							if (!plugin.enabled) return;
+							this.lastWakeDispatchAt = Date.now();
+							wakeView.dispatch({});
+						}, SCROLL_IDLE_WAKE_DELAY_MS);
+					}
+				}
 			}
 
 			destroy(): void {
@@ -1934,6 +1986,10 @@ export function createLinkColorViewClass(
 				if (this.deferredRebuildTimer !== null) {
 					window.clearTimeout(this.deferredRebuildTimer);
 					this.deferredRebuildTimer = null;
+				}
+				if (this.scrollWakeTimer !== null) {
+					window.clearTimeout(this.scrollWakeTimer);
+					this.scrollWakeTimer = null;
 				}
 				this.deferredRebuildGeneration++;
 			}

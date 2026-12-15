@@ -837,4 +837,111 @@ describe("scroll stability (repair cache, identity guard, refresh split)", () =>
 			(fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch,
 		).toHaveBeenCalledTimes(1);
 	});
+
+	it("mobile scroll-idle wake: restarts window per viewport change, dispatches once when scroll settles", async () => {
+		const manual = manualTimerWindow();
+		vi.stubGlobal("window", manual);
+		const { plugin } = await makeLoadedPlugin();
+		const docText = "Intro [[Alice]] tail";
+		getColor("Alice", plugin.settings, true);
+		treeHolder.tree = linkTreeFor(docText);
+		const ViewClass = createLinkColorViewClass(plugin, true); // mobile on
+		const fakeView = Object.assign(makeFakeView(docText), {
+			dom: { isConnected: true },
+			composing: false,
+			dispatch: vi.fn(),
+		}) as unknown as EditorView;
+		const view = new ViewClass(fakeView);
+
+		// viewport update arms exactly one wake timer
+		driveUpdate(view, fakeView, { viewportChanged: true });
+		expect(manual.pending.size).toBe(1);
+
+		// repeated viewport update re-arms (clear + fresh timer); the
+		// previous timer is cancelled, so two entries remain in the harness
+		driveUpdate(view, fakeView, { viewportChanged: true });
+		expect(manual.pending.size).toBe(2);
+
+		// idle flush dispatches exactly once
+		manual.flush();
+		expect(
+			(fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch,
+		).toHaveBeenCalledTimes(1);
+
+		// a second idle flush does nothing (no loop): timer already cleared
+		manual.flush();
+		expect(manual.pending.size).toBe(0);
+		expect(
+			(fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch,
+		).toHaveBeenCalledTimes(1);
+
+		// the wake dispatch's resulting flagless update does not re-arm a timer
+		driveUpdate(view, fakeView, {});
+		expect(manual.pending.size).toBe(0);
+	});
+
+	it("scroll wake: with isMobile=false a viewportChanged update arms nothing", async () => {
+		const manual = manualTimerWindow();
+		vi.stubGlobal("window", manual);
+		const { plugin } = await makeLoadedPlugin();
+		const docText = "Intro [[Alice]] tail";
+		treeHolder.tree = linkTreeFor(docText);
+		const ViewClass = createLinkColorViewClass(plugin, false);
+		const fakeView = Object.assign(makeFakeView(docText), {
+			dom: { isConnected: true },
+			composing: false,
+			dispatch: vi.fn(),
+		}) as unknown as EditorView;
+		const view = new ViewClass(fakeView);
+		driveUpdate(view, fakeView, { viewportChanged: true });
+		expect(manual.pending.size).toBe(0);
+		expect(
+			(fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch,
+		).not.toHaveBeenCalled();
+	});
+
+	it("scroll wake: after the wake fires, a viewportChanged update re-arms one timer", async () => {
+		const manual = manualTimerWindow();
+		vi.stubGlobal("window", manual);
+		const { plugin } = await makeLoadedPlugin();
+		const docText = "Intro [[Alice]] tail";
+		treeHolder.tree = linkTreeFor(docText);
+		const ViewClass = createLinkColorViewClass(plugin, true);
+		const fakeView = Object.assign(makeFakeView(docText), {
+			dom: { isConnected: true },
+			composing: false,
+			dispatch: vi.fn(),
+		}) as unknown as EditorView;
+		const view = new ViewClass(fakeView);
+		driveUpdate(view, fakeView, { viewportChanged: true });
+		manual.flush();
+		expect(
+			(fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch,
+		).toHaveBeenCalledTimes(1);
+		driveUpdate(view, fakeView, { viewportChanged: true });
+		expect(manual.pending.size).toBe(0);
+	});
+
+	it("scroll wake: composing at fire time suppresses dispatch and clears handle", async () => {
+		const manual = manualTimerWindow();
+		vi.stubGlobal("window", manual);
+		const { plugin } = await makeLoadedPlugin();
+		const docText = "Intro [[Alice]] tail";
+		treeHolder.tree = linkTreeFor(docText);
+		const ViewClass = createLinkColorViewClass(plugin, true);
+		const fakeView = Object.assign(makeFakeView(docText), {
+			dom: { isConnected: true },
+			composing: true,
+			dispatch: vi.fn(),
+		}) as unknown as EditorView;
+		const view = new ViewClass(fakeView);
+		driveUpdate(view, fakeView, { viewportChanged: true });
+		expect(manual.pending.size).toBe(1);
+		manual.flush();
+		expect(
+			(fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch,
+		).not.toHaveBeenCalled();
+		expect((view as unknown as { scrollWakeTimer: number | null }).scrollWakeTimer).toBeNull();
+		expect(manual.pending.size).toBe(0);
+	});
 });
