@@ -838,14 +838,14 @@ describe("scroll stability (repair cache, identity guard, refresh split)", () =>
 		).toHaveBeenCalledTimes(1);
 	});
 
-	it("mobile scroll-idle wake: restarts window per viewport change, dispatches once when scroll settles", async () => {
+	it("mobile scroll-idle wake: clear+re-arm on each viewport change coalesces", async () => {
 		const manual = manualTimerWindow();
 		vi.stubGlobal("window", manual);
 		const { plugin } = await makeLoadedPlugin();
 		const docText = "Intro [[Alice]] tail";
 		getColor("Alice", plugin.settings, true);
 		treeHolder.tree = linkTreeFor(docText);
-		const ViewClass = createLinkColorViewClass(plugin, true); // mobile on
+		const ViewClass = createLinkColorViewClass(plugin, true);
 		const fakeView = Object.assign(makeFakeView(docText), {
 			dom: { isConnected: true },
 			composing: false,
@@ -853,34 +853,17 @@ describe("scroll stability (repair cache, identity guard, refresh split)", () =>
 		}) as unknown as EditorView;
 		const view = new ViewClass(fakeView);
 
-		// viewport update arms exactly one wake timer
 		driveUpdate(view, fakeView, { viewportChanged: true });
 		expect(manual.pending.size).toBe(1);
 
-		// repeated viewport update re-arms (clear + fresh timer); the
-		// previous timer is cancelled, so two entries remain in the harness
 		driveUpdate(view, fakeView, { viewportChanged: true });
 		expect(manual.pending.size).toBe(2);
-
-		// idle flush dispatches exactly once
+		const dispatch = (fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch;
 		manual.flush();
-		expect(
-			(fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch,
-		).toHaveBeenCalledTimes(1);
-
-		// a second idle flush does nothing (no loop): timer already cleared
-		manual.flush();
-		expect(manual.pending.size).toBe(0);
-		expect(
-			(fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch,
-		).toHaveBeenCalledTimes(1);
-
-		// the wake dispatch's resulting flagless update does not re-arm a timer
-		driveUpdate(view, fakeView, {});
-		expect(manual.pending.size).toBe(0);
+		expect(dispatch).toHaveBeenCalledTimes(1);
 	});
 
-	it("scroll wake: with isMobile=false a viewportChanged update arms nothing", async () => {
+	it("desktop-arms: a viewportChanged update arms one timer on desktop", async () => {
 		const manual = manualTimerWindow();
 		vi.stubGlobal("window", manual);
 		const { plugin } = await makeLoadedPlugin();
@@ -894,17 +877,15 @@ describe("scroll stability (repair cache, identity guard, refresh split)", () =>
 		}) as unknown as EditorView;
 		const view = new ViewClass(fakeView);
 		driveUpdate(view, fakeView, { viewportChanged: true });
-		expect(manual.pending.size).toBe(0);
-		expect(
-			(fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch,
-		).not.toHaveBeenCalled();
+		expect(manual.pending.size).toBe(1);
 	});
 
-	it("scroll wake: after the wake fires, a viewportChanged update re-arms one timer", async () => {
+	it("one settle-burst: exactly 3 dispatches total then zero further", async () => {
 		const manual = manualTimerWindow();
 		vi.stubGlobal("window", manual);
 		const { plugin } = await makeLoadedPlugin();
 		const docText = "Intro [[Alice]] tail";
+		getColor("Alice", plugin.settings, true);
 		treeHolder.tree = linkTreeFor(docText);
 		const ViewClass = createLinkColorViewClass(plugin, true);
 		const fakeView = Object.assign(makeFakeView(docText), {
@@ -913,16 +894,117 @@ describe("scroll stability (repair cache, identity guard, refresh split)", () =>
 			dispatch: vi.fn(),
 		}) as unknown as EditorView;
 		const view = new ViewClass(fakeView);
+
 		driveUpdate(view, fakeView, { viewportChanged: true });
+		const dispatch = (fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch;
+		for (let i = 0; i < 8; i++) {
+			manual.flush();
+		}
+		expect(dispatch).toHaveBeenCalledTimes(3);
+
 		manual.flush();
-		expect(
-			(fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch,
-		).toHaveBeenCalledTimes(1);
-		driveUpdate(view, fakeView, { viewportChanged: true });
 		expect(manual.pending.size).toBe(0);
+		expect(dispatch).toHaveBeenCalledTimes(3);
 	});
 
-	it("scroll wake: composing at fire time suppresses dispatch and clears handle", async () => {
+	it("co-flagged docChanged+viewportChanged update never re-arms", async () => {
+		const manual = manualTimerWindow();
+		vi.stubGlobal("window", manual);
+		const { plugin } = await makeLoadedPlugin();
+		const docText = "Intro [[Alice]] tail";
+		getColor("Alice", plugin.settings, true);
+		treeHolder.tree = linkTreeFor(docText);
+		const ViewClass = createLinkColorViewClass(plugin, true);
+		const fakeView = Object.assign(makeFakeView(docText), {
+			dom: { isConnected: true },
+			composing: false,
+			dispatch: vi.fn(),
+		}) as unknown as EditorView;
+		const view = new ViewClass(fakeView);
+
+		driveUpdate(view, fakeView, { viewportChanged: true });
+		const dispatch = (fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch;
+		manual.flush(); // exactly one dispatch
+		expect(dispatch).toHaveBeenCalledTimes(1);
+
+		driveUpdate(view, fakeView, { docChanged: true, viewportChanged: true });
+		for (let i = 0; i < 8; i++) {
+			manual.flush();
+		}
+		expect(dispatch).toHaveBeenCalledTimes(1);
+	});
+
+	it("docChanged mid-chain cancels (0 further dispatches)", async () => {
+		const manual = manualTimerWindow();
+		vi.stubGlobal("window", manual);
+		const { plugin } = await makeLoadedPlugin();
+		const docText = "Intro [[Alice]] tail";
+		getColor("Alice", plugin.settings, true);
+		treeHolder.tree = linkTreeFor(docText);
+		const ViewClass = createLinkColorViewClass(plugin, true);
+		const fakeView = Object.assign(makeFakeView(docText), {
+			dom: { isConnected: true },
+			composing: false,
+			dispatch: vi.fn(),
+		}) as unknown as EditorView;
+		const view = new ViewClass(fakeView);
+
+		driveUpdate(view, fakeView, { viewportChanged: true });
+		manual.flush(); // first nudge fires
+		const dispatch = (fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch;
+		const afterFirst = dispatch.mock.calls.length;
+
+		driveUpdate(view, fakeView, { docChanged: true });
+		for (let i = 0; i < 8; i++) {
+			manual.flush();
+		}
+		expect(dispatch).toHaveBeenCalledTimes(afterFirst);
+
+		// Also verify cancel before any fire yields zero.
+		const manual2 = manualTimerWindow();
+		vi.stubGlobal("window", manual2);
+		const { plugin: plugin2 } = await makeLoadedPlugin();
+		treeHolder.tree = linkTreeFor(docText);
+		const ViewClass2 = createLinkColorViewClass(plugin2, true);
+		const fakeView2 = Object.assign(makeFakeView(docText), {
+			dom: { isConnected: true },
+			composing: false,
+			dispatch: vi.fn(),
+		}) as unknown as EditorView;
+		const view2 = new ViewClass2(fakeView2);
+		driveUpdate(view2, fakeView2, { viewportChanged: true });
+		driveUpdate(view2, fakeView2, { docChanged: true });
+		const dispatch2 = (fakeView2 as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch;
+		for (let i = 0; i < 8; i++) {
+			manual2.flush();
+		}
+		expect(dispatch2).toHaveBeenCalledTimes(0);
+	});
+
+	it("echo suppression still suppresses an immediate re-arm after a nudge", async () => {
+		const manual = manualTimerWindow();
+		vi.stubGlobal("window", manual);
+		const { plugin } = await makeLoadedPlugin();
+		const docText = "Intro [[Alice]] tail";
+		getColor("Alice", plugin.settings, true);
+		treeHolder.tree = linkTreeFor(docText);
+		const ViewClass = createLinkColorViewClass(plugin, true);
+		const fakeView = Object.assign(makeFakeView(docText), {
+			dom: { isConnected: true },
+			composing: false,
+			dispatch: vi.fn(),
+		}) as unknown as EditorView;
+		const view = new ViewClass(fakeView);
+
+		driveUpdate(view, fakeView, { viewportChanged: true });
+		manual.flush(); // first nudge fires and rearms retry timer
+
+		const pendingBefore = manual.pending.size;
+		driveUpdate(view, fakeView, { viewportChanged: true }); // echo-ish immediate re-arm attempt
+		expect(manual.pending.size).toBe(pendingBefore);
+	});
+
+	it("composing drop + post-scroll re-arm consistent", async () => {
 		const manual = manualTimerWindow();
 		vi.stubGlobal("window", manual);
 		const { plugin } = await makeLoadedPlugin();
@@ -935,13 +1017,18 @@ describe("scroll stability (repair cache, identity guard, refresh split)", () =>
 			dispatch: vi.fn(),
 		}) as unknown as EditorView;
 		const view = new ViewClass(fakeView);
+
 		driveUpdate(view, fakeView, { viewportChanged: true });
 		expect(manual.pending.size).toBe(1);
 		manual.flush();
-		expect(
-			(fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch,
-		).not.toHaveBeenCalled();
+		const dispatch = (fakeView as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch;
+		expect(dispatch).not.toHaveBeenCalled();
 		expect((view as unknown as { scrollWakeTimer: number | null }).scrollWakeTimer).toBeNull();
 		expect(manual.pending.size).toBe(0);
+
+		(fakeView as unknown as { composing: boolean }).composing = false;
+		driveUpdate(view, fakeView, { viewportChanged: true });
+		expect(manual.pending.size).toBe(1);
 	});
+
 });

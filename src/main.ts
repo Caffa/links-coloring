@@ -363,10 +363,13 @@ const PARSE_RETRY_MAX = 20; // worst case ~4s of retries, then give up
 // whose repair cache would otherwise force a synchronous full-doc rescan.
 const DEFERRED_REBUILD_DELAY_MS = 200;
 
-// Mobile-only scroll-idle wake-up: Obsidian's LP parser defers new lines
-// until a tap; a flagless dispatch nudges a widget pass after scroll stops.
+// Scroll-idle wake-up: fast scroll leaves widget gaps in core's progressive
+// rendering; repeated flagless nudges complete the native link collapse without
+// waiting for the next scroll pass.
 const SCROLL_IDLE_WAKE_DELAY_MS = 200;
-const WAKE_ECHO_SUPPRESS_MS = 50;
+const WAKE_ECHO_SUPPRESS_MS = 150; // on real devices the viewport echo can arrive via async measure (later than one frame); a genuine scroll within the window merely postpones its own first nudge.
+const WAKE_MAX_NUDGES = 3;
+const WAKE_RETRY_GAP_MS = 400;
 
 // Counter for auto-reroll check throttling
 let fileSwitchesSinceLastRerollCheck = 0;
@@ -784,7 +787,7 @@ export default class LinkColorPlugin extends Plugin {
 	private readingViewObservers: MutationObserver[] = [];
 	// Whether the plugin is running on Obsidian Mobile
 	private isMobile: boolean;
-	// Whether plugin is enabled/loaded (for mobile scroll-wake guard).
+	// Whether plugin is enabled/loaded (for scroll-wake guard).
 	public enabled: boolean = true;
 	// Debounce timer for mobile-optimized recoloring
 	private recolorDebounceTimer: number | null = null;
@@ -1759,7 +1762,9 @@ export function createLinkColorViewClass(
 			private deferredRebuildTimer: number | null = null;
 			private deferredRebuildGeneration = 0;
 			private scrollWakeTimer: number | null = null;
-private lastWakeDispatchAt = 0;
+			private lastWakeDispatchAt = 0;
+			// Remaining flagless nudges in the current scroll-settle burst.
+			private wakeNudgesRemaining = 0;
 			// Per-instance paint tracking: the values this instance last painted
 			// with. Module-level sentinels were consumed by the first view's
 			// update(), leaving every other view stale until a real transaction.
@@ -1939,13 +1944,16 @@ private lastWakeDispatchAt = 0;
 				// values, and constructor, update(), and parse-retry builds all
 				// flow through there.
 
-				// Mobile-only scroll-idle wake-up: each viewport change restarts
-				// the wake window, so the nudge fires once scrolling truly settles.
-				// Mid-fling viewport changes clear-and-rearm; no dispatch happens
-				// until scrolling stops. (Re-arming is intentional for the wake timer:
-				// settling, not the first idle moment, is the goal.)
-				if (isMobile && update.viewportChanged) {
-					// the wake dispatch itself might echo a viewport recompute;
+				// Scroll-idle wake-up: repeated flagless nudges complete the
+				// native link collapse without waiting for the next scroll pass.
+				// Fast scroll leaves widget gaps in core's progressive rendering.
+				if (update.docChanged && this.scrollWakeTimer !== null) {
+					window.clearTimeout(this.scrollWakeTimer);
+					this.scrollWakeTimer = null;
+					this.wakeNudgesRemaining = 0;
+				}
+				if (update.viewportChanged && !update.docChanged) {
+					// The wake dispatch itself may echo a viewport recompute;
 					// suppress re-arming that heartbeat.
 					const wakeEchoOnlyViewport =
 						!update.docChanged &&
@@ -1964,16 +1972,38 @@ private lastWakeDispatchAt = 0;
 							window.clearTimeout(this.scrollWakeTimer);
 							this.scrollWakeTimer = null;
 						}
+						this.wakeNudgesRemaining = WAKE_MAX_NUDGES;
 						const wakeView = update.view;
-						this.scrollWakeTimer = window.setTimeout(() => {
+						const fireWake = () => {
 							this.scrollWakeTimer = null;
-							// composition suppression is an intentional drop (no reschedule) — ongoing typing emits docChanged transactions the sync path paints anyway (mirrors parse-retry policy without the retry).
-							if (wakeView.composing) return;
-							if (!wakeView.dom || !wakeView.dom.isConnected) return;
-							if (!plugin.enabled) return;
+							// Drop is effective because no retry timer is re-armed here;
+							// zeroing wakeNudgesRemaining is bookkeeping for the next arm reset.
+							if (wakeView.composing) {
+								this.wakeNudgesRemaining = 0;
+								return;
+							}
+							if (!wakeView.dom || !wakeView.dom.isConnected) {
+								this.wakeNudgesRemaining = 0;
+								return;
+							}
+							if (!plugin.enabled) {
+								this.wakeNudgesRemaining = 0;
+								return;
+							}
 							this.lastWakeDispatchAt = Date.now();
 							wakeView.dispatch({});
-						}, SCROLL_IDLE_WAKE_DELAY_MS);
+							this.wakeNudgesRemaining--;
+							if (this.wakeNudgesRemaining > 0) {
+								this.scrollWakeTimer = window.setTimeout(
+									fireWake,
+									WAKE_RETRY_GAP_MS,
+								);
+							}
+						};
+						this.scrollWakeTimer = window.setTimeout(
+							fireWake,
+							SCROLL_IDLE_WAKE_DELAY_MS,
+						);
 					}
 				}
 			}
@@ -1991,6 +2021,7 @@ private lastWakeDispatchAt = 0;
 					window.clearTimeout(this.scrollWakeTimer);
 					this.scrollWakeTimer = null;
 				}
+				this.wakeNudgesRemaining = 0;
 				this.deferredRebuildGeneration++;
 			}
 
