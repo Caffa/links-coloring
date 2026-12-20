@@ -7,12 +7,11 @@ import {
 	ViewPlugin,
 	type ViewUpdate,
 } from "@codemirror/view";
-import { type App, Plugin, type TFile, type Vault, MarkdownView } from "obsidian";
+import { Plugin, type TFile, MarkdownView } from "obsidian";
 import {
 	colorUsageMap,
 	getColor,
 	getColorUsageMap,
-	getLinkPaletteIndexMap,
 	getTextColorMap,
 	incrementDarkModeRevision,
 	linkPaletteIndexMap,
@@ -42,10 +41,8 @@ import {
 	getCurrentConfig,
 	getVaultSizeTier,
 	getTierDisplayName,
-	type VaultSizeTier,
-	type VaultSizeInfo,
 } from "./performance-config";
-import { LimitedSet, debounce, perfTracker } from "./performance-config";
+import { LimitedSet, perfTracker } from "./performance-config";
 import {
 	MAX_CONTRAST_FLOOR,
 	MIN_CONTRAST_FLOOR,
@@ -83,7 +80,6 @@ function colorLinksInElement(
 	recordPage = false,
 ): void {
 	const isDarkMode = document.body.classList.contains("theme-dark");
-	const isMobile = document.body.classList.contains("is-mobile");
 
 	// Target internal links in reading view / Dataview tables
 	// Dataview uses <a> with data-href or href pointing to internal pages
@@ -385,47 +381,6 @@ const APPLY_COLOR_SETTINGS_DEBOUNCE_MS = 120;
 const PAGE_UPDATE_RECOLOR_DELAY_MS = 80;
 
 /**
- * Extract unique wiki-style links from a file (ASYNC VERSION)
- * Returns link targets (the text inside [[...]])
- * 
- * FIX: This was previously synchronous but used vault.cachedRead which returns a Promise.
- * Now properly awaits the async read operation.
- */
-	async function extractLinksFromFileAsync(file: TFile, vault: Vault): Promise<string[]> {
-	try {
-		const content = await vault.cachedRead(file);
-		if (!content) {
-			return [];
-		}
-
-		// Match [[link]] and [[link|alias]] patterns
-		const linkPattern = /\[\[([^\]]+)\]\]/g;
-		const links: string[] = [];
-		let match: RegExpExecArray | null = null;
-
-		while (true) {
-			match = linkPattern.exec(content);
-			if (match === null) break;
-
-			const linkText = match[1];
-			if (!linkText) continue;
-
-			// Handle aliases: [[target|alias]] → use "target"
-			const pipeIndex = linkText.indexOf("|");
-			const cleanLinkText =
-				pipeIndex !== -1 ? linkText.substring(0, pipeIndex) : linkText;
-			links.push(cleanLinkText);
-		}
-
-		const deduped = [...new Set(links)]; // Deduplicate
-		return deduped;
-	} catch (error) {
-		console.warn("Failed to extract links from file:", file.path, error);
-		return [];
-	}
-}
-
-/**
  * Extract links synchronously from already-loaded content
  * Used by buildDecorations for immediate processing
  */
@@ -543,80 +498,6 @@ function extractLinksWithCounts(content: string): Map<string, number> {
 	}
 
 	return sorted;
-}
-
-/**
- * Collect sample links from current folder context
- * - Starts with links from current active file
- * - Then adds links from same folder
- * - If < 20 links, moves up folder hierarchy
- * - Continues until 20+ links or reaches vault root
- * 
- * FIX: Now properly awaits async file reads
- */
-async function collectSampleLinks(
-	app: App,
-	minLinks: number = 20,
-	maxLinks: number = 50,
-): Promise<string[]> {
-	const activeFile = app.workspace.getActiveFile();
-	if (!activeFile) {
-		// No active file, use some arbitrary file
-		const files = app.vault.getMarkdownFiles();
-		if (files.length === 0) return [];
-		const firstFile = files[0];
-		if (!firstFile) return [];
-		const links = await extractLinksFromFileAsync(firstFile, app.vault);
-		return links.slice(0, maxLinks);
-	}
-
-	const sampleLinks = new Set<string>();
-
-	// Step 1: Extract links from current active file
-	const currentFileLinks = await extractLinksFromFileAsync(activeFile, app.vault);
-	currentFileLinks.forEach((link) => sampleLinks.add(link));
-
-	if (sampleLinks.size >= minLinks) {
-		return Array.from(sampleLinks).slice(0, maxLinks);
-	}
-
-	// Step 2: Add links from files in same folder
-	const folder = activeFile.parent;
-	if (folder) {
-		const folderFiles = app.vault
-			.getMarkdownFiles()
-			.filter((f: TFile) => f.parent === folder);
-		for (const file of folderFiles) {
-			const links = await extractLinksFromFileAsync(file, app.vault);
-			links.forEach((link) => sampleLinks.add(link));
-			if (sampleLinks.size >= maxLinks) {
-				return Array.from(sampleLinks).slice(0, maxLinks);
-			}
-		}
-	}
-
-	// Step 3: Move up folder hierarchy until we have enough links
-	let currentFolder = folder;
-	while (currentFolder && sampleLinks.size < maxLinks) {
-		// Move up one level
-		currentFolder = currentFolder.parent;
-		if (!currentFolder) break; // Reached vault root
-
-		// Get all files in this folder
-		const folderFiles = app.vault
-			.getMarkdownFiles()
-			.filter((f: TFile) => f.parent === currentFolder);
-		for (const file of folderFiles) {
-			const links = await extractLinksFromFileAsync(file, app.vault);
-			links.forEach((link) => sampleLinks.add(link));
-			if (sampleLinks.size >= maxLinks) {
-				return Array.from(sampleLinks).slice(0, maxLinks);
-			}
-		}
-	}
-
-	// Return collected links
-	return Array.from(sampleLinks);
 }
 
 /**
@@ -1254,7 +1135,7 @@ export default class LinkColorPlugin extends Plugin {
 		const colorCounts = new Map<string, number>();
 
 		// Performance: Use LRU cache entries() iterator
-		for (const [text, color] of textColorMap.entries()) {
+		for (const [, color] of textColorMap.entries()) {
 			colorCounts.set(color, (colorCounts.get(color) || 0) + 1);
 		}
 

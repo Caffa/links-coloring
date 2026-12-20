@@ -79,43 +79,6 @@ const ALL_CATEGORIES: LogCategory[] = [
 
 // --- Null logger (zero-cost no-op when disabled) ---
 
-const NOOP_LOGGER = {
-	log: () => {},
-	debug: () => {},
-	info: () => {},
-	warn: () => {},
-	error: () => {},
-	time: () => {},
-	timeEnd: () => {},
-	getEntries: () => [] as LogEntry[],
-	getStats: () =>
-		({
-			totalEntries: 0,
-			byLevel: {},
-			byCategory: {},
-			cacheHitRate: null,
-		}) as LogStats,
-	clear: () => {},
-	export: () =>
-		({
-			metadata: {
-				pluginVersion: "0",
-				platform: "unknown",
-				userAgent: "",
-				obsidianVersion: "",
-				viewport: { width: 0, height: 0, dpr: 1 },
-				settings: {},
-				logLevel: "info",
-				logCategories: [],
-				logMaxEntries: 0,
-				exportedAt: "",
-				isMobile: false,
-			},
-			logs: [],
-		}) as LogExport,
-	setSettings: () => {},
-};
-
 // --- Stats type ---
 
 export interface LogStats {
