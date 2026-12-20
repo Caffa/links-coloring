@@ -184,7 +184,6 @@ export class CollisionModal extends Modal {
 			const width = maxCount > 0 ? (stat.count / maxCount) * 100 : 0;
 			barFill.style.width = `${Math.max(width, stat.count > 0 ? 4 : 0)}%`;
 			barFill.style.backgroundColor = stat.color;
-			barFill.style.opacity = "0.6";
 
 			// Count (prominent)
 			barContainer.createDiv({
