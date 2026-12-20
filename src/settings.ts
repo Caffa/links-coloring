@@ -133,29 +133,32 @@ export class LinkColorSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("Shuffle colors")
 			.setDesc(`Current seed: ${this.plugin.settings.customSeed}`)
-			.addButton((btn) =>
-				btn
-					.setButtonText("Shuffle all colors")
-					.setTooltip("Pick a random seed to assign new colors to all links")
-					.onClick(() => {
-						// Ordered repaint via applyColorSettingsChange: the peer-facing
-						// recolor event fires only after the caches repopulated.
-						this.plugin.settings.customSeed = Math.floor(Math.random() * 100000) + 1;
-						this.plugin.applyColorSettingsChange('reroll');
-						this.display();
-					}),
-			)
-			.addButton((btn) =>
-				btn
-					.setButtonText("Reset color cache")
-					.setTooltip("Clear all cached colors and regenerate")
-					.setWarning()
-					.onClick(() => {
-						// Same ordered repaint as shuffling (reason stays 'reroll').
-						this.plugin.applyColorSettingsChange('reroll');
-						this.display();
-					}),
-			);
+			.addButton((btn) => {
+				btn.setButtonText("Shuffle all colors");
+				btn.buttonEl.setAttribute(
+					"aria-label",
+					"Pick a random seed to assign new colors to all links",
+				);
+				btn.onClick(() => {
+					// Ordered repaint via applyColorSettingsChange: the peer-facing
+					// recolor event fires only after the caches repopulated.
+					this.plugin.settings.customSeed = Math.floor(Math.random() * 100000) + 1;
+					this.plugin.applyColorSettingsChange('reroll');
+					this.display();
+				});
+			})
+			.addButton((btn) => {
+				btn.setButtonText("Reset color cache");
+				btn.buttonEl.setAttribute(
+					"aria-label",
+					"Clear all cached colors and regenerate",
+				);
+				btn.setWarning().onClick(() => {
+					// Same ordered repaint as shuffling (reason stays 'reroll').
+					this.plugin.applyColorSettingsChange('reroll');
+					this.display();
+				});
+			});
 
 		// Collision status inline
 		const collisionStatusEl = containerEl.createDiv({
@@ -335,14 +338,16 @@ export class LinkColorSettingTab extends PluginSettingTab {
 			.setDesc(
 				"View detailed statistics about which links share colors.",
 			)
-			.addButton((btn) =>
-				btn
-					.setButtonText("View statistics")
-					.setTooltip("Open the link collision statistics modal")
-					.onClick(() => {
-						new CollisionModal(this.app, this.plugin).open();
-					}),
-			);
+			.addButton((btn) => {
+				btn.setButtonText("View statistics");
+				btn.buttonEl.setAttribute(
+					"aria-label",
+					"Open the link collision statistics modal",
+				);
+				btn.onClick(() => {
+					new CollisionModal(this.app, this.plugin).open();
+				});
+			});
 	}
 
 	private updateHashModeDescription(container: HTMLElement): void {
