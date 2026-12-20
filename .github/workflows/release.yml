@@ -1,0 +1,52 @@
+name: Release
+
+# Build, attest and publish a release when a version tag is pushed.
+on:
+    push:
+        tags: ["*.*.*"]
+
+permissions:
+    contents: write
+    id-token: write
+    attestations: write
+
+jobs:
+    release:
+        runs-on: ubuntu-latest
+        steps:
+            # Check out the repository at the tagged commit
+            - uses: actions/checkout@v4
+
+            # Use the same Node.js major version as the lint workflow
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: "npm"
+
+            # Install dependencies from the lockfile
+            - run: npm ci
+
+            # Type-check and bundle main.js
+            - run: npm run build
+
+            # Run the test suite
+            - run: npm test --if-present
+
+            # Generate build provenance attestations for the release artifacts
+            - uses: actions/attest-build-provenance@v4
+              with:
+                  subject-path: |
+                      main.js
+                      manifest.json
+                      styles.css
+
+            # Create the GitHub release with exactly the three plugin files
+            - uses: softprops/action-gh-release@v2
+              with:
+                  files: |
+                      main.js
+                      manifest.json
+                      styles.css
+                  generate_release_notes: true
+              env:
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
