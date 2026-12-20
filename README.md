@@ -17,9 +17,17 @@ I use this for fiction writing since each character is a different link (I use v
 - **Works with light and dark mode:** Colors automatically adjust so they're easy to read.
 - **Gender indicators:** A small glyph (default ❀ female / ⚔ male, configurable in settings) shown before internal links whose target note matches configured filename prefixes and has a gender field; it inherits the link's colour.
 
+## Screenshots
+
+![Links pointing to non-existent pages stay grey and dull, while existing links such as [[Book - Meditations]] and [[Source - Deep Work]] get their own colours](images/demo-nonexistent-links-grey.png)
+
+![A real Zettelkasten note where long link names each keep their own colour](images/demo-zettelkasten-links.png)
+
+![A fiction scene where character names carry optional gender glyphs (❀ / ⚔)](images/demo-fiction-gender-glyphs.png)
+
 ## Setup
 
-Go to **Settings > Consistent Link Colors**.
+Go to **Settings > Link Colorer**.
 
 ### Pick a color theme
 
@@ -137,9 +145,9 @@ It ignores embeds (the `![[link]]` format).
 ## Installation
 
 1.  Download the latest release from the Releases tab.
-2.  Extract the files (`main.js`, `manifest.json`, `styles.css`) into your vault: `.obsidian/plugins/consistent-link-colors/`.
+2.  Extract the files (`main.js`, `manifest.json`, `styles.css`) into your vault: `.obsidian/plugins/link-colorer/`.
 3.  Reload the app.
-4.  Go to **Settings > Community plugins** and enable **Consistent Link Colors**.
+4.  Go to **Settings > Community plugins** and enable **Link Colorer**.
 
 ## Contributing
 
@@ -153,4 +161,4 @@ Thanks, and happy writing!
 
 ## License
 
-[MIT](LICENSE)
+[GPL-3.0](LICENSE)
