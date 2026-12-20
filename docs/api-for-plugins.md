@@ -43,7 +43,7 @@ interface LinkColorerApi {
 
 - `getColorForLink` returns `null` for empty/whitespace input, missing settings, or any unexpected failure. It never throws.
 - `getDisplayColorForLink` returns the exact color the link is painted with on a page — per-page collision repair included. It consults the page-color registry first (recorded from the plugin's full-page paint passes; probes the exact link target, then a path's basename, then the prefix-stripped cleaned form), then the cached base color, then the deterministic prediction. `sourcePath: undefined` uses the workspace's active file; `sourcePath: null` skips the registry. Pure read: never mutates caches, usage stats, or collision statistics.
-- `getPageColors` returns the raw link target → painted color map recorded for one page (copy; empty when nothing was painted yet).
+- `getPageColors` returns the raw link target → painted color map recorded for one page (copy; empty when nothing was painted yet). `sourcePath` undefined = the active file; `sourcePath: null` returns an empty map.
 - `getColorRevision` is a monotonic counter that changes when the cached base colors go stale — peers can poll it instead of rebuilding on every event. Note the page-color registry is intentionally not covered by it: re-read display colors on each `link-colorer:recolor` event.
 - `getColorsForLinks` is a batch convenience that calls `getColorForLink` for each entry.
 - `onRecolor` registers a callback that runs when colors are recalculated. It returns an unsubscribe function that removes just that callback — call it before re-registering (e.g. on every refresh) so handlers don't stack up. The plugin still cleans up any surviving handler on unload, so ignoring the return value keeps working:
@@ -66,8 +66,4 @@ app.workspace.on('link-colorer:recolor', ({ reason }) => {
 
 Events are emitted from settings updates (reason `settings`), the **Reroll Colors** command, the auto-reroll path (reason `auto-reroll`), **Shuffle all colors**, **Reset color cache**, and folder-based rerolls (reason `reroll`).
 
-Theme switches recompute all colors silently without emitting an event: the plugin listens to Obsidian's own `css-change` internally. Consumers should either re-poll `getColorForLink` when they see Obsidian's `css-change`, or register their own listener:
-
-```js
-app.workspace.on('css-change', () => refreshColors());
-```
+Theme switches fire `link-colorer:recolor` with reason `theme` (the plugin listens to Obsidian's `css-change` internally and emits after recoloring). Listening to the event is enough; your own `css-change` hook is unnecessary.

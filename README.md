@@ -4,7 +4,9 @@ This plugin automatically colors your internal links based on what they say. `[[
 
 <img width="1256" height="628" alt="14405" src="https://github.com/user-attachments/assets/5f30f169-3a4e-44a7-8896-c9c935e53b2c" />
 
-I use this for fiction writing since each character is a different link (I use various complements together with this)
+I use this for fiction writing since each character is a different link (I combine it with other link plugins).
+
+Made by [Pamela Wang](https://github.com/Caffa).
 
 ## Features
 
@@ -15,7 +17,7 @@ I use this for fiction writing since each character is a different link (I use v
 - **Ignore prefixes:** Option to ignore organizing bits. If enabled, `[[Char - Charlus Potter]]` gets the same color as `[[Charlus Potter]]`.
 - **Color themes:** Pick from Dracula, Solarized, Nord, Gruvbox, Synthwave, One Dark, and more.
 - **Works with light and dark mode:** Colors automatically adjust so they're easy to read.
-- **Gender indicators:** A small glyph (default ❀ female / ⚔ male, configurable in settings) shown before internal links whose target note matches configured filename prefixes and has a gender field; it inherits the link's colour.
+- **Gender indicators:** A small glyph (default ❀ female / ⚔ male — changeable in settings) shown before links to notes that (a) start with a configured prefix (default `Char - `) and (b) have `gender` set (a YAML property like a `gender: Female` field, or a Dataview inline `gender:: Female`). Notes without both show no glyph. Find it in Settings → Link Colorer → Fiction writing.
 
 ## Screenshots
 
@@ -29,15 +31,9 @@ I use this for fiction writing since each character is a different link (I use v
 
 Go to **Settings > Link Colorer**.
 
-### Pick a color theme
+### Pick a color palette
 
-Choose from different color schemes:
-
-- **Vibrant:** Bright colors that really stand out.
-- **Pastel:** Softer, easier on the eyes.
-- **Theme colors:** Matches popular editor themes like Dracula and Nord.
-
-The settings menu shows you what the colors look like.
+Pick a palette from the **Color palette** dropdown — one list, from bright to soft and dark theme styles, such as Vibrant, Dusty alternating, Dracula, Nord, Gruvbox, Catppuccin, and Onedark. The live preview in settings shows each choice.
 
 ### Ignore prefixes
 
@@ -48,28 +44,28 @@ The settings menu shows you what the colors look like.
 
 ## Documentation
 
-- **For developers** — read or set link colours from another plugin: [Public API](docs/api-for-plugins.md)
+- **For developers** — read or set link colors from another plugin: [Public API](docs/api-for-plugins.md)
 - **For CSS customization** — style the gender glyphs: [Glyph styling](docs/glyph-styling.md)
-- Palette colour science: [Perceptual palettes](docs/perceptual-palettes.md)
+- Palette color science: [Perceptual palettes](docs/perceptual-palettes.md)
 
 ## Notes
 
 It ignores embeds (the `![[link]]` format).
 
-- Colors are repaired against every unique target on the page, cached per view, so shades stay stable while you scroll; typed or removed links re-repair automatically.
+- Colors stay steady while you scroll: each link's shade is checked and fixed once the page settles, and adding or deleting a link triggers a fresh pass automatically.
 - Mobile: plugin enablement is per-device. If you sync or reinstall the plugin on another device (e.g. a phone), it starts disabled there — until you enable it in **Settings > Community plugins**, you won't see any link colors at all.
-- As of v2.1.1, rerolling or shuffling colors repaints every open pane immediately (all Live Preview views, popout windows, and mobile), so colors apply without needing to interact with each view.
+- As of v2.1.1, rerolling or shuffling colors updates every open window instantly — no need to click each view.
 
 ## Installation
 
-1.  Download the latest release from the Releases tab.
+1.  Download the latest release from [Releases](https://github.com/Caffa/links-coloring/releases).
 2.  Extract the files (`main.js`, `manifest.json`, `styles.css`) into your vault: `.obsidian/plugins/link-colorer/`.
 3.  Reload the app.
 4.  Go to **Settings > Community plugins** and enable **Link Colorer**.
 
 ## Contributing
 
-Have a favorite color palette you'd like added? Feel free to open a pull request or an issue.
+Have a favorite color palette you'd like added? Feel free to open a pull request or an [issue](https://github.com/Caffa/links-coloring/issues).
 
 ## Support
 

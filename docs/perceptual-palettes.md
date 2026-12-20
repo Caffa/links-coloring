@@ -1,5 +1,7 @@
 # CIELAB-Optimized Perceptual Palettes
 
+*Back to the [README](../README.md).*
+
 This document describes the mathematically-designed color palettes added to the Link Colorer plugin. These palettes are optimized for **maximum perceptual distinctness** using the CIELAB color space.
 
 ## Table of Contents
@@ -59,7 +61,7 @@ CIELAB (L*a*b*) is a color space designed to approximate human vision:
 | 30-50 | Very distinct colors |
 | >50 | Completely different colors |
 
-*For link coloring, we target minimum ΔE >25 to ensure all links are easily distinguishable.*
+*For link coloring, we target minimum ΔE >25 to ensure all links are easily distinguishable.* The ΔE figures in this document are design-time measurements using the CIE76 formula; the plugin's runtime per-page collision repair uses CIEDE2000 instead (see Future Improvements).
 
 ---
 
@@ -356,7 +358,7 @@ b* = 200[f(Y/Yn) - f(Z/Zn)]
 where f(t) = t^(1/3) if t > 0.008856, else 7.787t + 16/116
 ```
 
-**Delta-E (CIE76):**
+**Delta-E (CIE76, design-time metric):**
 ```
 ΔE = √((L*₂-L*₁)² + (a*₂-a*₁)² + (b*₂-b*₁)²)
 ```
@@ -367,7 +369,7 @@ where f(t) = t^(1/3) if t > 0.008856, else 7.787t + 16/116
 
 Potential enhancements for future versions:
 
-1. **CIEDE2000**: Use the more accurate (but complex) Delta-E formula
+1. **CIEDE2000 for palette optimization**: apply the more accurate CIEDE2000 formula (Sharma et al.) to the palette optimization itself, since the runtime per-page collision repair already uses CIEDE2000
 2. **Adaptive palettes**: Generate palettes based on user's actual link text distribution
 3. **Color blindness simulation**: Optimize for protanopia/deuteranopia accessibility
 4. **Dynamic generation**: Allow users to specify target ΔE and auto-generate palettes
