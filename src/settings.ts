@@ -470,7 +470,11 @@ export class LinkColorSettingTab extends PluginSettingTab {
 	updatePreview() {
 		this.previewEl.empty();
 		const currentPalette = this.plugin.settings.palette;
-		const isDarkMode = document.body.classList.contains("theme-dark");
+		// Settings tabs render in their own document under Obsidian 1.16's
+		// native interface; read the theme class from that document, not the
+		// global window. `?.` is a runtime fallback for pre-Node.doc builds.
+		const body = this.previewEl.doc?.body ?? document.body;
+		const isDarkMode = body.classList.contains("theme-dark");
 
 		const palette = PALETTES[currentPalette] || PALETTES["vibrant"];
 		if (!palette) return;
