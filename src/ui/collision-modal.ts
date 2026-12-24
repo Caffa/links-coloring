@@ -87,9 +87,9 @@ export class CollisionModal extends Modal {
 		const linkPaletteIndexMap = getLinkPaletteIndexMap();
 		const paletteKey = this.plugin.settings.palette;
 		const palette = PALETTES[paletteKey] ?? PALETTES.vibrant!;
-		// Modals render in their own document under Obsidian 1.16's native
-		// interface; read the theme class from that document, not the global
-		// window. `?.` is a runtime fallback for pre-Node.doc builds.
+		// Modals land in the sidebar document only on phones with Obsidian
+		// 1.16's native interface (desktop keeps the main document, where
+		// this is a no-op); `?? document.body` covers API < 0.15.3.
 		const body = this.contentEl.doc?.body ?? document.body;
 		const isDarkMode = body.classList.contains("theme-dark");
 		const colorList = isDarkMode ? palette.dark : palette.light;
