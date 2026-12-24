@@ -62,6 +62,11 @@ export class Setting {}
 
 export class MarkdownView {}
 
+/** Stub for obsidian's requireApiVersion: tests always take the newest API path. */
+export function requireApiVersion(_version: string): boolean {
+	return true;
+}
+
 /**
  * CM6 StateField stub — only used via view.state.field(editorInfoField) in
  * IndicatorAdapter.sourcePathFromView, which tests never invoke (no CM views

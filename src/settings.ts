@@ -1,4 +1,4 @@
-import { type App, PluginSettingTab, Setting } from "obsidian";
+import { type App, PluginSettingTab, Setting, requireApiVersion } from "obsidian";
 import type LinkColorPlugin from "./main";
 import { CollisionModal } from "./ui/collision-modal";
 
@@ -153,7 +153,15 @@ export class LinkColorSettingTab extends PluginSettingTab {
 					"aria-label",
 					"Clear all cached colors and regenerate",
 				);
-				btn.setWarning().onClick(() => {
+				// setDestructive is @since API 1.13.0; older runtimes (minAppVersion
+				// is still 0.15.0) fall back to the deprecated setWarning styling.
+				if (requireApiVersion("1.13.0")) {
+					btn.setDestructive();
+				} else {
+					// eslint-disable-next-line @typescript-eslint/no-deprecated
+					btn.setWarning();
+				}
+				btn.onClick(() => {
 					// Same ordered repaint as shuffling (reason stays 'reroll').
 					this.plugin.applyColorSettingsChange('reroll');
 					this.display();
