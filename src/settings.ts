@@ -183,7 +183,6 @@ export class LinkColorSettingTab extends PluginSettingTab {
 				slider
 					.setLimits(0, 100, 5)
 					.setValue(this.plugin.settings.autoRerollThreshold)
-					.setDynamicTooltip()
 					.onChange(async (value) => {
 						this.plugin.settings.autoRerollThreshold = value;
 						await this.plugin.saveSettings();

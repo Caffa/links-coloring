@@ -65,7 +65,6 @@ export function renderColorAdjustmentSettings(
 				slider
 					.setLimits(MIN_REPAIR_THRESHOLD, MAX_REPAIR_THRESHOLD, 1)
 					.setValue(plugin.settings.repairDeltaEThreshold)
-					.setDynamicTooltip()
 					.onChange(async (value) => {
 						plugin.settings.repairDeltaEThreshold = value;
 						onColorSettingChange();
@@ -81,7 +80,6 @@ export function renderColorAdjustmentSettings(
 				slider
 					.setLimits(0, 45, 1)
 					.setValue(plugin.settings.repairHueShiftMax)
-					.setDynamicTooltip()
 					.onChange(async (value) => {
 						plugin.settings.repairHueShiftMax = value;
 						onColorSettingChange();
@@ -97,7 +95,6 @@ export function renderColorAdjustmentSettings(
 				slider
 					.setLimits(0, 15, 1)
 					.setValue(plugin.settings.repairLightnessShiftMax)
-					.setDynamicTooltip()
 					.onChange(async (value) => {
 						plugin.settings.repairLightnessShiftMax = value;
 						onColorSettingChange();
@@ -128,7 +125,6 @@ export function renderColorAdjustmentSettings(
 				slider
 					.setLimits(1.5, 7.0, 0.5)
 					.setValue(plugin.settings.minContrastRatio)
-					.setDynamicTooltip()
 					.onChange(async (value) => {
 						plugin.settings.minContrastRatio = value;
 						onColorSettingChange();
@@ -145,7 +141,6 @@ export function renderColorAdjustmentSettings(
 			slider
 				.setLimits(0, 30, 5)
 				.setValue(plugin.settings.variantHueSpread)
-				.setDynamicTooltip()
 				.onChange(async (value) => {
 					plugin.settings.variantHueSpread = value;
 					onColorSettingChange();
@@ -159,7 +154,6 @@ export function renderColorAdjustmentSettings(
 			slider
 				.setLimits(0, 20, 2)
 				.setValue(plugin.settings.variantHueJitter)
-				.setDynamicTooltip()
 				.onChange(async (value) => {
 					plugin.settings.variantHueJitter = value;
 					onColorSettingChange();
@@ -183,7 +177,6 @@ export function renderColorAdjustmentSettings(
 				slider
 					.setLimits(0, 100, 1)
 					.setValue(getValue())
-					.setDynamicTooltip()
 					.onChange(async (value) => {
 						apply(value);
 						onColorSettingChange();
