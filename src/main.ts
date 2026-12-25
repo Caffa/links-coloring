@@ -936,6 +936,7 @@ export default class LinkColorPlugin extends Plugin {
 		this.addCommand({
 			id: "reroll-colors",
 			name: "Reroll Colors",
+			icon: "dices",
 			callback: async () => {
 				const newSeed = Math.floor(Math.random() * 100000) + 1;
 				this.settings.customSeed = newSeed;
