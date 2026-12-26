@@ -15,7 +15,7 @@ Regenerate an icon with: ./scripts/generate-blueprint-icons.sh --slug <slug> --f
 title: Links Coloring
 one_liner: An Obsidian plugin that colors internal links consistently by hashing the link text, so each link always shows the same distinguishable color.
 status: active
-updated: 2026-12-25
+updated: 2026-12-27
 discord_channel: https://discord.com/channels/1486966847810043924/1497448278739124305
 ---
 
@@ -38,6 +38,14 @@ discord_channel: https://discord.com/channels/1486966847810043924/14974482787391
 - Obsidian does not hot-reload plugin assets: after rebuilding and re-deploying (`sendToNovelVault`), the running app keeps the old CSS/JS until the plugin is toggled off/on or Obsidian restarts. Bit the glyph tuning rounds twice (a "no change happened" report while the deployed file on disk was already updated) — always verify deployed copies on disk before re-tuning.
 
 ## Log
+
+### 2026-12-27 — Feature: plugin-owned muted styling for unresolved links
+
+Created-vs-not-created links are now deliberately separated instead of borrowing Obsidian's incidental `.is-unresolved` 70% opacity (fragile: theme-dependent, and Blue Topaz repaints unresolved links entirely). New "Missing notes" settings: `unresolvedStyle` (native / muted / marked / muted+marked, default muted) + `unresolvedMuteStrength` 0–100 (default 60). Unresolved targets resolve via a new memoized `metadataCache.getFirstLinkpathDest` adapter (src/link-resolution.ts pure core + src/link-resolution-adapter.ts glue; LRU keyed sourcePath\0linkpath, vault create/delete/rename invalidation, cold-start gate paints vivid until the index is ready, warm-seed via `resolvedLinks`); muted paint is src/unresolved-mute.ts (HSL sat ×(1−strength), clamped 0.65, hue survives, contrast re-checked). Unresolved targets are excluded from the ΔE00 repair walk; page registry records painted colors (recorded === painted); CM6 rebuilds ride the deferred async-data path via a resolution revision; marker class + dotted `::after` underline only for marked styles (gender glyph owns ::before). Two-tier review found and fixed: per-edit "resolved" re-fires (now gated to the cold-start flip), a stale-repair freeze when a keystroke lands between a resolution bump and its deferred rescan (docChanged reuse now requires key equality), and the peer-API contract (registry holds muted colors). 265/265 tests, build clean, lint at pre-change baseline; pushed (02a7796, fff5af6) and deployed to Novel-Writing and ZettelPublish.
+
+Next: on-device visual check (muted hue at default strength, create-note snap-to-vivid, theme switch under Blue Topaz + AnuPpuccin); known limitation — popout windows keep Obsidian's stacked dimming (body class lands on the main window only, same as the gender-indicator style tag); unreleased on master like the 1.16 pass, no version bump yet.
+
+https://discord.com/channels/1486966847810043924/1586285655971995769
 
 ### 2026-12-25 — Reroll command gets a mobile toolbar icon
 
