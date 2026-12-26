@@ -76,6 +76,15 @@ export interface LinkColorSettings {
 	indicatorMaleGlyph: string;
 	indicatorPrefixes: string;
 	indicatorKey: string;
+	// --- Missing notes (unresolved links) ---
+	// How unresolved ("not created yet") links are separated from created
+	// ones: 'native' keeps Obsidian's own styling, 'muted' desaturates the
+	// plugin color (hue kept), 'marked' adds a dotted underline, and
+	// 'muted+marked' combines both.
+	unresolvedStyle: "native" | "muted" | "marked" | "muted+marked";
+	// Mute strength percentage (0-100): how much saturation is removed from
+	// unresolved links' colors. 60 keeps 40% saturation.
+	unresolvedMuteStrength: number;
 }
 
 export const DEFAULT_SETTINGS: LinkColorSettings = {
@@ -112,4 +121,7 @@ export const DEFAULT_SETTINGS: LinkColorSettings = {
 	indicatorMaleGlyph: "⚔",
 	indicatorPrefixes: "Char - ",
 	indicatorKey: "gender",
+	// Missing notes (unresolved links)
+	unresolvedStyle: "muted",
+	unresolvedMuteStrength: 60,
 };

@@ -59,8 +59,57 @@ import {
 	chooseIndicatorCarrier,
 	getIndicatorRevision,
 } from "./indicators";
+import { LinkResolutionAdapter } from "./link-resolution-adapter";
+import {
+	UNRESOLVED_CLASS,
+	type LinkResolutionVerdict,
+	getResolutionRevision,
+} from "./link-resolution";
+import { muteColor } from "./unresolved-mute";
 
 // --- Reading view DOM coloring ---
+
+/**
+ * Inline style properties the reading-view paint pass owns. 'native'
+ * unresolved handling clears them instead of painting: the renderer reuses
+ * anchor elements, so stale inline colors must not survive a style switch.
+ */
+const INLINE_LINK_COLOR_PROPS = [
+	"color",
+	"-webkit-text-fill-color",
+	"--link-color",
+	"--link-external-color",
+] as const;
+
+/**
+ * Registry entries must match ON-SCREEN colors, and unresolved targets now
+ * paint muted — so mute their entries exactly as the paint step does. Only
+ * the 'muted' styles actually paint a muted color: 'marked' paints vivid and
+ * 'native' paints nothing of ours (Obsidian's styling shows), so those keep
+ * the vivid base. Returns a COPY when muting applies — callers keep using the
+ * vivid bases for painting and for the repair-map cache.
+ */
+function mutedForRecording(
+	colors: Map<string, string>,
+	verdicts: Map<string, LinkResolutionVerdict>,
+	settings: LinkColorSettings,
+	isDarkMode: boolean,
+): Map<string, string> {
+	const { unresolvedStyle, unresolvedMuteStrength } = settings;
+	if (unresolvedStyle !== "muted" && unresolvedStyle !== "muted+marked") {
+		return colors;
+	}
+	const recorded = new Map(colors);
+	for (const [target, color] of recorded) {
+		if (verdicts.get(target) === "unresolved") {
+			recorded.set(
+				target,
+				muteColor(color, unresolvedMuteStrength / 100, isDarkMode, settings),
+			);
+		}
+	}
+	return recorded;
+}
 
 /**
  * Apply link colors to all internal links in a DOM element (reading view, Dataview tables, etc.).
@@ -123,6 +172,22 @@ function colorLinksInElement(
 		}
 	}
 
+	// Resolution verdicts for this page's unique targets. Unresolved targets
+	// stay OUT of the repair walk (its near-gray ladder logic would misbehave
+	// on muted colors — repair must only see vivid bases); they take their
+	// WCAG-conformed base color directly below. "unknown" (cold start / no
+	// source path) paints vivid, same as "resolved".
+	const verdicts = new Map<string, LinkResolutionVerdict>();
+	for (const target of targets) {
+		verdicts.set(
+			target,
+			plugin.linkResolutionAdapter?.verdict(sourcePath, target) ?? "unknown",
+		);
+	}
+	const repairableTargets = targets.filter(
+		(target) => verdicts.get(target) !== "unresolved",
+	);
+
 	// One repair pass per page: earlier targets keep their base color, later
 	// ones shift to a variant of their base when they sit within ΔE00 of an
 	// already-assigned color. getColor already returns WCAG-conformed base
@@ -131,7 +196,7 @@ function colorLinksInElement(
 	// against the theme's note background.
 	const backgroundHex = THEME_BACKGROUNDS[isDarkMode ? "dark" : "light"];
 	const finalColors = repairPageColors(
-		targets,
+		repairableTargets,
 		(t) => getColor(t, settings, isDarkMode),
 		{
 			enabled: settings.pageCollisionRepair,
@@ -150,13 +215,25 @@ function colorLinksInElement(
 				: {}),
 		},
 	);
+	// Unresolved targets rejoin the map with their base color (no repair
+	// variants): the paint loop mutes per style, and whole-page color
+	// recording below stays complete for peers.
+	for (const target of targets) {
+		if (!finalColors.has(target)) {
+			finalColors.set(target, getColor(target, settings, isDarkMode));
+		}
+	}
 
 	// Whole-pane Reading-View preview passes record the page's painted colors
 	// so peers can read the exact on-page colors (per-page repair included).
 	// Per-section post-processor passes and source-view observers never record:
 	// partial content would clobber the CM6 full-document registry.
 	if (recordPage && targets.length > 0 && sourcePath) {
-		const pageChanged = recordPageColors(sourcePath, finalColors, settings);
+		const pageChanged = recordPageColors(
+			sourcePath,
+			mutedForRecording(finalColors, verdicts, settings, isDarkMode),
+			settings,
+		);
 		if (
 			pageChanged &&
 			sourcePath === (plugin.app.workspace.getActiveFile()?.path ?? null)
@@ -165,18 +242,53 @@ function colorLinksInElement(
 		}
 	}
 
+	const unresolvedStyle = settings.unresolvedStyle;
 	for (const { el: link, target } of collected) {
+		const verdict = verdicts.get(target) ?? "unknown";
+		if (verdict === "unresolved" && unresolvedStyle === "native") {
+			// Native: leave Obsidian's own unresolved styling visible — clear
+			// the inline color props (anchors are reused by the renderer, stale
+			// styles from earlier passes must go) and any stale marker class.
+			for (const prop of INLINE_LINK_COLOR_PROPS) {
+				link.style.removeProperty(prop);
+			}
+			link.classList.remove(UNRESOLVED_CLASS);
+			continue;
+		}
 		const color = finalColors.get(target);
 		if (!color) continue;
+
+		// Missing-note separation: unresolved targets keep their hue but lose
+		// saturation ('muted' variants); 'marked' styles paint with the
+		// dotted-underline class (plain 'muted' is desaturation ONLY). A
+		// stale class from a note-creation or style switch is removed.
+		let painted = color;
+		if (verdict === "unresolved") {
+			if (unresolvedStyle === "muted" || unresolvedStyle === "muted+marked") {
+				painted = muteColor(
+					color,
+					settings.unresolvedMuteStrength / 100,
+					isDarkMode,
+					settings,
+				);
+			}
+			if (unresolvedStyle === "marked" || unresolvedStyle === "muted+marked") {
+				link.classList.add(UNRESOLVED_CLASS);
+			} else {
+				link.classList.remove(UNRESOLVED_CLASS);
+			}
+		} else {
+			link.classList.remove(UNRESOLVED_CLASS);
+		}
 
 		// Apply color using style.setProperty for maximum compatibility.
 		// On mobile WebKit, setAttribute("style", ...) can sometimes conflict
 		// with existing theme styles or fail to override properly, while
 		// style.setProperty with "important" priority is more reliable.
-		link.style.setProperty("color", color, "important");
-		link.style.setProperty("-webkit-text-fill-color", color, "important");
-		link.style.setProperty("--link-color", color, "important");
-		link.style.setProperty("--link-external-color", color, "important");
+		link.style.setProperty("color", painted, "important");
+		link.style.setProperty("-webkit-text-fill-color", painted, "important");
+		link.style.setProperty("--link-color", painted, "important");
+		link.style.setProperty("--link-external-color", painted, "important");
 		// Gender indicator: class on the same anchor; the glyph comes from a
 		// CSS ::before (content is supplied by the adapter's body properties).
 		// Source-mode/LP DOM passes stay marker-free: markers there are owned
@@ -306,10 +418,10 @@ function observeLinksInContainer(
 
 /**
  * True when an attribute mutation is this plugin's own write: the only class
- * tokens changed are the gender-glyph marker classes (lc-ind-f/lc-ind-m).
- * A real renderer change — any other token added or removed, or a href/data-href
- * change — returns false (those mutations never reach here; only class is
- * filtered this way).
+ * tokens changed are the gender-glyph marker classes (lc-ind-f/lc-ind-m) or
+ * the unresolved-marker class (lc-unresolved). A real renderer change — any
+ * other token added or removed, or a href/data-href change — returns false
+ * (those mutations never reach here; only class is filtered this way).
  */
 export function isPluginOnlyClassChange(
 	oldValue: string | null,
@@ -321,7 +433,10 @@ export function isPluginOnlyClassChange(
 	for (const token of oldTokens) if (!newTokens.has(token)) changed.push(token);
 	for (const token of newTokens) if (!oldTokens.has(token)) changed.push(token);
 	return changed.every(
-		(token) => token === INDICATOR_F_CLASS || token === INDICATOR_M_CLASS,
+		(token) =>
+			token === INDICATOR_F_CLASS ||
+			token === INDICATOR_M_CLASS ||
+			token === UNRESOLVED_CLASS,
 	);
 }
 
@@ -644,6 +759,10 @@ export default class LinkColorPlugin extends Plugin {
 	// Metadata adapter for gender indicators (indicators-adapter.ts); null
 	// until onload assigns it, and every consumer uses optional chaining.
 	indicatorAdapter: IndicatorAdapter | null = null;
+	// Metadata adapter for missing-note (unresolved link) verdicts
+	// (link-resolution-adapter.ts); null until onload assigns it, and every
+	// consumer uses optional chaining.
+	linkResolutionAdapter: LinkResolutionAdapter | null = null;
 	// Public API object; assigned once settings are loaded.
 	api?: LinkColorerApi;
 	// Monotonic counter bumped whenever what getTargetColorMap() returns may
@@ -734,6 +853,8 @@ export default class LinkColorPlugin extends Plugin {
 			window.clearTimeout(this.applyColorSettingsTimer);
 			this.applyColorSettingsTimer = null;
 		}
+		// Keep the CSS gate in step with the paint (unresolved style changes).
+		this.syncUnresolvedBodyClass();
 		await this.saveData(this.settings);
 		this.resetColorState();
 		await this.forceViewUpdate();
@@ -919,6 +1040,14 @@ export default class LinkColorPlugin extends Plugin {
 		this.indicatorAdapter = new IndicatorAdapter(this);
 		this.indicatorAdapter.attach();
 		this.indicatorAdapter.syncSettings();
+
+		// --- Missing notes: link-resolution adapter + CSS body gate ---
+		// Constructed BEFORE the editor extension registers: buildDecorations
+		// resolves verdicts through it, so startup views must not hit a null
+		// adapter and paint every link as "unknown" forever.
+		this.linkResolutionAdapter = new LinkResolutionAdapter(this);
+		this.linkResolutionAdapter.attach();
+		this.syncUnresolvedBodyClass();
 
 		this.editorExtension = createLinkColorExtension(this, this.isMobile);
 		this.registerEditorExtension(this.editorExtension);
@@ -1203,6 +1332,10 @@ export default class LinkColorPlugin extends Plugin {
 		clearPageColors();
 		this.indicatorAdapter?.dispose();
 		this.indicatorAdapter = null;
+		this.linkResolutionAdapter?.dispose();
+		this.linkResolutionAdapter = null;
+		// Lift the CSS gate: the body class is no longer plugin-managed.
+		this.syncUnresolvedBodyClass(false);
 		precomputedFiles.clear();
 		openedFiles.clear();
 		lastPrecomputeTime.clear();
@@ -1353,6 +1486,8 @@ export default class LinkColorPlugin extends Plugin {
 		this.recolorAllReadingViews();
 		// Sync the indicator style tag / wipe stale indicator caches
 		this.indicatorAdapter?.syncSettings();
+		// Keep the unresolved-mute CSS body gate in step with the settings
+		this.syncUnresolvedBodyClass();
 		emitRecolorEvent(this, reason);
 	}
 
@@ -1542,6 +1677,38 @@ export default class LinkColorPlugin extends Plugin {
 	}
 
 	/**
+	 * Link-resolution adapter hook: vault/metadata index changes call this
+	 * (debounced in the adapter) so both renderers repaint with fresh
+	 * verdicts. Same routine refresh as refreshIndicators: no workspace
+	 * reconfiguration, no observer churn.
+	 */
+	refreshLinkResolution(): void {
+		void this.refreshViews({
+			dispatch: true,
+			reconfigure: false,
+			recolorReading: true,
+			reobserve: false,
+		});
+	}
+
+	/**
+	 * Body-class gate for the unresolved-mute CSS (styles.css): Obsidian's
+	 * own .is-unresolved opacity is suppressed only while OUR muting is
+	 * active ('muted' styles). Mirrors the indicator adapter's guarded
+	 * body-style sync — vitest stubs have no usable DOM classList.
+	 */
+	private syncUnresolvedBodyClass(enabled = true): void {
+		const muted =
+			enabled &&
+			(this.settings.unresolvedStyle === "muted" ||
+				this.settings.unresolvedStyle === "muted+marked");
+		const classList =
+			typeof document === "undefined" ? undefined : document.body?.classList;
+		if (!classList || typeof classList.toggle !== "function") return;
+		classList.toggle("lc-unresolved-muted", muted);
+	}
+
+	/**
 	 * Rebuild collision statistics from the current open workspace state.
 	 * Bypasses precomputed-file sticky guards and the precompute cooldown so
 	 * the modal can recover after cache wipes.
@@ -1594,8 +1761,11 @@ function buildRepairCacheKey(
 	lightnessShiftMax: number,
 	contrastEnforced: boolean,
 	minContrastRatio: number,
+	resolutionRevision: number,
+	unresolvedStyle: LinkColorSettings["unresolvedStyle"],
+	unresolvedMuteStrength: number,
 ): string {
-	return `${docLength}|${seed}|${hashMode}|${colorRevision}|${isDarkMode ? "dark" : "light"}|${repairEnabled}|${repairThreshold}|${hueShiftMax}|${lightnessShiftMax}|${contrastEnforced}|${minContrastRatio}`;
+	return `${docLength}|${seed}|${hashMode}|${colorRevision}|${isDarkMode ? "dark" : "light"}|${repairEnabled}|${repairThreshold}|${hueShiftMax}|${lightnessShiftMax}|${contrastEnforced}|${minContrastRatio}|${resolutionRevision}|${unresolvedStyle}|${unresolvedMuteStrength}`;
 }
 
 /**
@@ -1653,6 +1823,7 @@ export function createLinkColorViewClass(
 			private lastKnownSeed: number = -1;
 			private lastKnownHashMode: HashMode | null = null;
 			private lastKnownIndicatorRevision: number = -1;
+			private lastKnownResolutionRevision: number = -1;
 			private lastKnownResetGeneration: number = -1;
 			// Repair cache: repaired display colors computed once over the full
 			// document target set, keyed by every input that can change them.
@@ -1683,6 +1854,11 @@ export function createLinkColorViewClass(
 				const currentIndicatorRevision = getIndicatorRevision();
 				const indicatorRevisionChanged =
 					this.lastKnownIndicatorRevision !== currentIndicatorRevision;
+				// Same for the resolution revision: vault/metadata index changes
+				// bump it and refreshLinkResolution() dispatches a flagless `{}`.
+				const currentResolutionRevision = getResolutionRevision();
+				const resolutionRevisionChanged =
+					this.lastKnownResolutionRevision !== currentResolutionRevision;
 				// A resetColorState() run (reroll, "Reset color cache") bumps the
 				// paint generation; each instance rebuilds exactly once per bump.
 				const resetGenerationChanged =
@@ -1721,6 +1897,7 @@ export function createLinkColorViewClass(
 					seedChanged ||
 					hashModeChanged ||
 					indicatorRevisionChanged ||
+					resolutionRevisionChanged ||
 					resetGenerationChanged ||
 					update.focusChanged;
 				const treeChanged = primaryRebuild
@@ -1728,15 +1905,15 @@ export function createLinkColorViewClass(
 					: syntaxTree(update.startState) !== syntaxTree(update.state);
 				const shouldRebuild = primaryRebuild || treeChanged;
 
-				// Defer indicator/peer-revision rebuilds that would force a
-				// synchronous full-doc rescan off the paint path. Keep everything
-				// load-bearing (doc/viewport/seed/focus/hashMode/
+				// Defer async-data (indicator backfill / resolution) rebuilds that
+				// would force a synchronous full-doc rescan off the paint path.
+				// Keep everything load-bearing (doc/viewport/seed/focus/hashMode/
 				// resetGeneration) synchronous. A coincident tree advance is
 				// absorbed into the fire-time build: treeChanged is forced false
 				// whenever primaryRebuild is true, and the fire paints against
 				// the fresher tree, so there is no need to drop deferral for it.
-				const indicatorOnlyRebuild =
-					indicatorRevisionChanged &&
+				const asyncDataOnlyRebuild =
+					(indicatorRevisionChanged || resolutionRevisionChanged) &&
 					!update.docChanged &&
 					!update.viewportChanged &&
 					!seedChanged &&
@@ -1744,7 +1921,7 @@ export function createLinkColorViewClass(
 					!resetGenerationChanged &&
 					!update.focusChanged;
 				let deferRescan = false;
-				if (indicatorOnlyRebuild) {
+				if (asyncDataOnlyRebuild) {
 					const cached = this.repairMapCache;
 					const candidateKey = buildRepairCacheKey(
 						update.view.state.doc.length,
@@ -1758,6 +1935,9 @@ export function createLinkColorViewClass(
 						plugin.settings.repairLightnessShiftMax,
 						plugin.settings.enforceContrast,
 						plugin.settings.minContrastRatio,
+						currentResolutionRevision,
+						plugin.settings.unresolvedStyle,
+						plugin.settings.unresolvedMuteStrength,
 					);
 					if (!cached || cached.key !== candidateKey) {
 						deferRescan = true;
@@ -1843,6 +2023,7 @@ export function createLinkColorViewClass(
 						!seedChanged &&
 						!hashModeChanged &&
 						!indicatorRevisionChanged &&
+						!resolutionRevisionChanged &&
 						!resetGenerationChanged;
 					if (
 						!(
@@ -1994,6 +2175,10 @@ export function createLinkColorViewClass(
 					// Exactly one span per link carries the gender glyph (set at
 					// link end); the others would render a duplicate ::before.
 					indicatorCarrier?: boolean;
+					// True once the link has closed: only completed targets get a
+					// resolution verdict. Partial (unclosed) links stay vivid and
+					// unclassed while typing.
+					completed?: boolean;
 				}
 				const pendingDecos: PendingDeco[] = [];
 				const recordTargets: string[] = [];
@@ -2058,11 +2243,15 @@ export function createLinkColorViewClass(
 									recordTargets.push(targetTextBuffer);
 									trackRepairTarget(targetTextBuffer);
 									// Exactly one span of this link carries the marker.
+									const segment = pendingDecos.slice(linkStartIndex);
 									const carrier = chooseIndicatorCarrier(
-										pendingDecos.slice(linkStartIndex),
+										segment,
 										hasPipe,
 									);
 									if (carrier) carrier.indicatorCarrier = true;
+									// Resolution eligibility: only a CLOSED link's spans
+									// consult the verdict memo; partial links stay vivid.
+									for (const deco of segment) deco.completed = true;
 								}
 								inLink = false;
 								isEmbed = false;
@@ -2154,6 +2343,20 @@ export function createLinkColorViewClass(
 				// and clobber — the active file's registry snapshot.
 				const indicatorSourcePath =
 					plugin.indicatorAdapter?.sourcePathFromView(view) ?? null;
+				// Resolution verdicts for this build's unique completed targets.
+				// Unresolved targets stay OUT of the repair walk below (its
+				// near-gray ladder logic would misbehave on muted colors — repair
+				// must only see vivid bases); they take their WCAG-conformed base
+				// color directly. Partials have no verdict entry (see the
+				// `completed` flag) and paint vivid/unclassed while typing.
+				const verdicts = new Map<string, LinkResolutionVerdict>();
+				for (const target of repairTargets) {
+					verdicts.set(
+						target,
+						plugin.linkResolutionAdapter?.verdict(indicatorSourcePath, target) ??
+							"unknown",
+					);
+				}
 				const cached = this.repairMapCache;
 				let finalColors: Map<string, string> | null = null;
 				const docChanged = update?.docChanged === true;
@@ -2176,14 +2379,21 @@ export function createLinkColorViewClass(
 					plugin.settings.repairLightnessShiftMax,
 					plugin.settings.enforceContrast,
 					plugin.settings.minContrastRatio,
+					getResolutionRevision(),
+					plugin.settings.unresolvedStyle,
+					plugin.settings.unresolvedMuteStrength,
 				);
 				if (cached) {
 					let reusable: boolean;
 					if (docChanged) {
 						// Length-preserving edits reach this branch (the key includes
 						// doc length, so anything else already invalidates); keep the
-						// colors when the edit touched no link span.
-						reusable = cached.linkPositions !== null &&
+						// colors when the edit touched no link span AND the key is
+						// unchanged. The key check matters when a resolution bump
+						// landed while a rebuild was pending: re-keying a pre-bump
+						// cache would launder stale ΔE variants as current.
+						reusable = cached.key === repairKey &&
+							cached.linkPositions !== null &&
 							changedRanges.every(
 								(range) =>
 									!cached.linkPositions!.some(
@@ -2232,8 +2442,22 @@ export function createLinkColorViewClass(
 				const backgroundHex = THEME_BACKGROUNDS[isDarkMode ? "dark" : "light"];
 				if (!finalColors) {
 					const scan = scanDocumentLinkTargets(view.state.doc.toString());
+					// Extend the verdict map to the full-document set: the repair
+					// walk and the cached map must agree for every scanned target,
+					// not just the viewport's (misses fall back to "unknown").
+					for (const target of scan.targets) {
+						if (!verdicts.has(target)) {
+							verdicts.set(
+								target,
+								plugin.linkResolutionAdapter?.verdict(indicatorSourcePath, target) ??
+									"unknown",
+							);
+						}
+					}
 					finalColors = repairPageColors(
-						scan.targets,
+						scan.targets.filter(
+							(target) => verdicts.get(target) !== "unresolved",
+						),
 						(target) => getColor(target, plugin.settings, isDarkMode, false),
 						{
 							enabled: plugin.settings.pageCollisionRepair,
@@ -2252,6 +2476,17 @@ export function createLinkColorViewClass(
 								: {}),
 						},
 					);
+					// Unresolved targets rejoin the map with their base color (no
+					// repair variants): the paint loop mutes per style, and the
+					// page-color registry below stays complete for peers.
+					for (const target of scan.targets) {
+						if (!finalColors.has(target)) {
+							finalColors.set(
+								target,
+								getColor(target, plugin.settings, isDarkMode, false),
+							);
+						}
+					}
 					this.repairMapCache = {
 						key: repairKey,
 						colors: finalColors,
@@ -2264,7 +2499,7 @@ export function createLinkColorViewClass(
 					if (indicatorSourcePath) {
 						const pageChanged = recordPageColors(
 							indicatorSourcePath,
-							finalColors,
+							mutedForRecording(finalColors, verdicts, plugin.settings, isDarkMode),
 							plugin.settings,
 						);
 						if (
@@ -2304,8 +2539,35 @@ export function createLinkColorViewClass(
 								indicatorSourcePath,
 							) ?? ""
 						: "";
-					const style = generateStyleString(color, plugin.settings);
-					const className = `${deco.isAlias ? "consistent-link-alias" : "consistent-link-target"}${indicatorClass ? ` ${indicatorClass}` : ""}`;
+					// Missing-note separation: verdicts only exist for completed
+					// targets — partials (typing) stay vivid and unclassed.
+					const verdict = deco.completed
+						? verdicts.get(deco.target) ?? "unknown"
+						: "unknown";
+					const unresolvedStyle = plugin.settings.unresolvedStyle;
+					if (verdict === "unresolved" && unresolvedStyle === "native") {
+						// Native: emit no mark at all — Obsidian's own unresolved
+						// span styling shows through untouched.
+						continue;
+					}
+					let painted = color;
+					if (verdict === "unresolved" &&
+						(unresolvedStyle === "muted" || unresolvedStyle === "muted+marked")
+					) {
+						painted = muteColor(
+							color,
+							plugin.settings.unresolvedMuteStrength / 100,
+							isDarkMode,
+							plugin.settings,
+						);
+					}
+					// Marker class rides 'marked'-containing styles only — plain
+					// 'muted' is desaturation ONLY (matches the settings copy).
+					const unresolvedMarked =
+						verdict === "unresolved" &&
+						(unresolvedStyle === "marked" || unresolvedStyle === "muted+marked");
+					const style = generateStyleString(painted, plugin.settings);
+					const className = `${deco.isAlias ? "consistent-link-alias" : "consistent-link-target"}${indicatorClass ? ` ${indicatorClass}` : ""}${unresolvedMarked ? ` ${UNRESOLVED_CLASS}` : ""}`;
 					const memoKey = `${style}|${className}`;
 					let decoration = decorationMemo.get(memoKey);
 					if (!decoration) {
@@ -2340,6 +2602,7 @@ export function createLinkColorViewClass(
 				this.lastKnownSeed = plugin.settings.customSeed;
 				this.lastKnownHashMode = plugin.settings.hashMode;
 				this.lastKnownIndicatorRevision = getIndicatorRevision();
+				this.lastKnownResolutionRevision = getResolutionRevision();
 				this.lastKnownResetGeneration = colorResetGeneration;
 
 				return builder.finish();

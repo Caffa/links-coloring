@@ -7,6 +7,7 @@ import {
 	PALETTES,
 	type HashMode,
 	type IndicatorGlyphStyleId,
+	type LinkColorSettings,
 } from "./settings-data";
 import { INDICATOR_GLYPH_PRESETS } from "./indicators";
 import { renderColorAdjustmentSettings } from "./settings-adjustments";
@@ -336,6 +337,51 @@ export class LinkColorSettingTab extends PluginSettingTab {
 						}),
 				);
 		}
+
+		// --- Missing notes (unresolved links) ---
+		// Color-affecting section: every change routes through
+		// applyColorSettingsChange (persist → cache reset → repaint → peer
+		// event), same as the repair settings.
+		new Setting(containerEl).setName("Missing notes").setHeading();
+
+		new Setting(containerEl)
+			.setName("Unresolved link style")
+			.setDesc(
+				"How links to notes that do not exist yet look. Muted keeps each link's hue but desaturates it. Marked adds a dotted underline. Muted + marked combines both. Native leaves Obsidian's own gray styling untouched.",
+			)
+			.addDropdown((dropdown) => {
+				const options: Array<[LinkColorSettings["unresolvedStyle"], string]> = [
+					["muted", "Muted (same hue, quieter)"],
+					["marked", "Marked (dotted underline)"],
+					["muted+marked", "Muted + marked"],
+					["native", "Native (Obsidian default)"],
+				];
+				options.forEach(([value, label]) => {
+					dropdown.addOption(value, label);
+				});
+				dropdown
+					.setValue(this.plugin.settings.unresolvedStyle)
+					.onChange((value) => {
+						this.plugin.settings.unresolvedStyle =
+							value as LinkColorSettings["unresolvedStyle"];
+						this.plugin.applyColorSettingsChange();
+					});
+			});
+
+		new Setting(containerEl)
+			.setName("Mute strength")
+			.setDesc(
+				"How much saturation unresolved links lose. 0 keeps them vivid; 100 is the strongest muting, capped at 65% desaturation so the hue survives.",
+			)
+			.addSlider((slider) =>
+				slider
+					.setLimits(0, 100, 5)
+					.setValue(this.plugin.settings.unresolvedMuteStrength)
+					.onChange((value) => {
+						this.plugin.settings.unresolvedMuteStrength = value;
+						this.plugin.applyColorSettingsChange();
+					}),
+			);
 
 		// --- GROUP 5: STATISTICS ---
 		new Setting(containerEl).setName("Statistics").setHeading();

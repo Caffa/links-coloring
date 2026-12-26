@@ -742,3 +742,45 @@ a.cm-underline:has(+ .consistent-link-alias) {
     font-size: 0.9em;
 }
 
+
+/* ===== Missing notes (unresolved links) ===== */
+/* Deliberate created-vs-unresolved separation. The plugin paints unresolved
+ * links itself (desaturated same-hue color and/or a .lc-unresolved marker
+ * class); the 'muted' styles also gate a body class (lc-unresolved-muted,
+ * managed by main.ts syncUnresolvedBodyClass) that neutralizes Obsidian's
+ * own .is-unresolved dimming — otherwise the two mutings stack. */
+
+/* Plugin-owned muting is the only muting: kill the core/theme dimming on
+ * links we paint (reading view anchors) and on the editor's unresolved
+ * spans. Applies only while the style includes 'muted'; 'native' and
+ * 'marked' leave Obsidian's default styling untouched. The editor rule also
+ * resets the decoration color so muted editor links don't wear the theme's
+ * faded-accent underline. Known limitation: syncUnresolvedBodyClass lands
+ * the body class on the MAIN window's body only, so popout windows keep
+ * Obsidian's stacked dimming there (same limitation as the gender-indicator
+ * style tag). */
+body.lc-unresolved-muted .markdown-preview-view a.internal-link.is-unresolved,
+body.lc-unresolved-muted .markdown-preview-view a[data-href].is-unresolved,
+body.lc-unresolved-muted .markdown-source-view .is-unresolved {
+    opacity: 1 !important;
+    filter: none !important;
+    --link-unresolved-decoration-color: currentColor;
+}
+
+/* 'marked' dotted underline. Implemented via ::after because the gender
+ * glyph owns ::before on the same elements. currentColor keeps it
+ * theme- and palette-safe: it follows whatever color the link paints. */
+.lc-unresolved {
+    position: relative;
+}
+
+.lc-unresolved::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0.05em;
+    border-bottom: 1px dotted currentColor;
+    opacity: 0.8;
+    pointer-events: none;
+}

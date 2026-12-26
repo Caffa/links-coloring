@@ -26,6 +26,7 @@ import LinkColorPlugin, { createLinkColorViewClass } from "../src/main";
 import { contrastRatio } from "../src/color-distance";
 import {
 	colorUsageMap,
+	getColor,
 	linkPaletteIndexMap,
 	resetDarkModeRevision,
 	textColorMap,
@@ -44,6 +45,8 @@ import {
 	THEME_BACKGROUNDS,
 } from "../src/page-repair";
 import { clearPageColors, recordPageColors } from "../src/page-color-registry";
+import { UNRESOLVED_CLASS } from "../src/link-resolution";
+import { muteColor } from "../src/unresolved-mute";
 
 const MANIFEST = JSON.parse(
 	readFileSync(new URL("../manifest.json", import.meta.url), "utf8"),
@@ -469,5 +472,132 @@ describe("conformance at the real main.ts call sites (light theme, cap-exhausted
 		expect(plugin.api?.getPageColors?.("Page.md")?.size).toBe(2);
 		expect(plugin.api?.getDisplayColorForLink?.("Full Note B", { sourcePath: "Page.md" })).toBe("#445566");
 		expect(plugin.api?.getDisplayColorForLink?.("Full Note A", { sourcePath: "Page.md" })).toBe("#112233");
+	});
+
+	// --- missing-note (unresolved link) separation, reading-view pass ---
+
+	/** Anchor stub that RECORDS class add/remove (the shared stub above no-ops them). */
+	function makeRecordingAnchor(target: string) {
+		const styleCalls: Array<[prop: string, value: string, priority: string]> = [];
+		const removed: string[] = [];
+		const added: string[] = [];
+		const el = {
+			getAttribute: (name: string) => (name === "data-href" ? target : null),
+			textContent: target,
+			style: {
+				setProperty: (prop: string, value: string, priority?: string) => {
+					styleCalls.push([prop, value, priority ?? ""]);
+				},
+				removeProperty: (prop: string) => {
+					removed.push(prop);
+				},
+			},
+			classList: {
+				add: (cls: string) => added.push(cls),
+				remove: (cls: string) => removed.push(`class:${cls}`),
+			},
+		};
+		return { el, styleCalls, removed, added };
+	}
+
+	/** Fire the metadataCache "resolved" handler (flips the adapter's cold-start gate). */
+	function makeResolutionReady(app: ReturnType<typeof makeApp>): void {
+		const handlers = (app as unknown as { _handlers: Map<string, Handler[]> })._handlers;
+		const resolved = handlers.get("resolved")?.[0];
+		expect(resolved).toBeDefined();
+		resolved!();
+	}
+
+	it("plain 'muted' desaturates WITHOUT the marker class; cold start stays vivid", async () => {
+		const text = "Ghost Note";
+		const { plugin } = await makeLoadedPlugin();
+		const processors = (
+			plugin as unknown as { markdownPostProcessors: Array<(el: unknown, ctx: unknown) => void> }
+		).markdownPostProcessors;
+
+		// Cold start: no "resolved" yet → everything vivid, class-free, and a
+		// stale marker class from an earlier pass is cleared.
+		const coldAnchor = makeRecordingAnchor(text);
+		processors[0]!({ querySelectorAll: () => [coldAnchor.el] }, { sourcePath: "note.md" });
+		const coldColor = coldAnchor.styleCalls.find(([prop]) => prop === "color")![1];
+		expect(coldColor).toBe(getColor(text, plugin.settings, false));
+		expect(coldAnchor.added).not.toContain(UNRESOLVED_CLASS);
+		expect(coldAnchor.removed).toContain(`class:${UNRESOLVED_CLASS}`);
+
+		// Index ready, resolver finds nothing → muted paint, NO marker class
+		// (the body-class CSS gate handles Obsidian's own dimming).
+		makeResolutionReady(plugin.app as ReturnType<typeof makeApp>);
+		const anchor = makeRecordingAnchor(text);
+		processors[0]!({ querySelectorAll: () => [anchor.el] }, { sourcePath: "note.md" });
+		const colorCall = anchor.styleCalls.find(([prop]) => prop === "color")!;
+		const expectedMuted = muteColor(
+			coldColor,
+			plugin.settings.unresolvedMuteStrength / 100,
+			false,
+			plugin.settings,
+		);
+		expect(colorCall[1].toLowerCase()).toBe(expectedMuted.toLowerCase());
+		expect(colorCall[1].toLowerCase()).not.toBe(coldColor.toLowerCase());
+		expect(anchor.added).not.toContain(UNRESOLVED_CLASS);
+		expect(anchor.removed).toContain(`class:${UNRESOLVED_CLASS}`);
+	});
+
+	it("'marked' paints vivid WITH the marker class", async () => {
+		const text = "Ghost Note";
+		const { plugin } = await makeLoadedPlugin({ unresolvedStyle: "marked" });
+		makeResolutionReady(plugin.app as ReturnType<typeof makeApp>);
+		const processors = (
+			plugin as unknown as { markdownPostProcessors: Array<(el: unknown, ctx: unknown) => void> }
+		).markdownPostProcessors;
+		const anchor = makeRecordingAnchor(text);
+		processors[0]!({ querySelectorAll: () => [anchor.el] }, { sourcePath: "note.md" });
+		const colorCall = anchor.styleCalls.find(([prop]) => prop === "color")!;
+		expect(colorCall[1].toLowerCase()).toBe(
+			getColor(text, plugin.settings, false).toLowerCase(),
+		);
+		expect(anchor.added).toContain(UNRESOLVED_CLASS);
+	});
+
+	it("'muted+marked' paints muted WITH the marker class", async () => {
+		const text = "Ghost Note";
+		const { plugin } = await makeLoadedPlugin({ unresolvedStyle: "muted+marked" });
+		makeResolutionReady(plugin.app as ReturnType<typeof makeApp>);
+		const processors = (
+			plugin as unknown as { markdownPostProcessors: Array<(el: unknown, ctx: unknown) => void> }
+		).markdownPostProcessors;
+		const anchor = makeRecordingAnchor(text);
+		processors[0]!({ querySelectorAll: () => [anchor.el] }, { sourcePath: "note.md" });
+		const colorCall = anchor.styleCalls.find(([prop]) => prop === "color")!;
+		const vivid = getColor(text, plugin.settings, false);
+		const expectedMuted = muteColor(
+			vivid,
+			plugin.settings.unresolvedMuteStrength / 100,
+			false,
+			plugin.settings,
+		);
+		expect(colorCall[1].toLowerCase()).toBe(expectedMuted.toLowerCase());
+		expect(colorCall[1].toLowerCase()).not.toBe(vivid.toLowerCase());
+		expect(anchor.added).toContain(UNRESOLVED_CLASS);
+	});
+
+	it("unresolvedStyle 'native' clears the inline props instead of painting", async () => {
+		const { plugin } = await makeLoadedPlugin({
+			unresolvedStyle: "native",
+		});
+		makeResolutionReady(plugin.app as ReturnType<typeof makeApp>);
+		const processors = (
+			plugin as unknown as { markdownPostProcessors: Array<(el: unknown, ctx: unknown) => void> }
+		).markdownPostProcessors;
+		const anchor = makeRecordingAnchor("Ghost Note");
+		processors[0]!({ querySelectorAll: () => [anchor.el] }, { sourcePath: "note.md" });
+		// Nothing painted...
+		expect(anchor.styleCalls.length).toBe(0);
+		// ...all four inline props cleared (anchors are reused by the renderer)...
+		for (const prop of ["color", "-webkit-text-fill-color", "--link-color", "--link-external-color"]) {
+			expect(anchor.removed).toContain(prop);
+		}
+		// ...and no marker class.
+		expect(anchor.added).not.toContain(UNRESOLVED_CLASS);
+		expect(anchor.removed).toContain(`class:${UNRESOLVED_CLASS}`);
 	});
 });

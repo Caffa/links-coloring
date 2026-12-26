@@ -13,7 +13,7 @@ import type { EditorState } from "@codemirror/state";
 import type { Decoration, DecorationSet, EditorView, ViewUpdate } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Aliased to test/obsidian-mock.ts by vitest.config.ts.
-import { MarkdownView } from "obsidian";
+import { MarkdownView, editorInfoField } from "obsidian";
 import LinkColorPlugin, {
 	collectDocumentTargets,
 	createLinkColorViewClass,
@@ -24,6 +24,9 @@ import {
 	INDICATOR_M_CLASS,
 	bumpIndicatorRevision,
 } from "../src/indicators";
+import { UNRESOLVED_CLASS, bumpResolutionRevision } from "../src/link-resolution";
+import { muteColor } from "../src/unresolved-mute";
+import { clearPageColors, getPageColorMap } from "../src/page-color-registry";
 import * as pageRepair from "../src/page-repair";
 import { contrastRatio } from "../src/color-distance";
 import {
@@ -208,14 +211,18 @@ function clearDocument() {
  * EditorView stub with the state surface buildDecorations needs (doc length
  * and text for the target scan, sliceDoc for parse-loop text, field() for
  * sourcePathFromView) and a single visible range covering the whole doc.
+ * `sourcePath` feeds the editorInfoField read (null = view without an owner).
  */
-function makeFakeView(docText: string): EditorView {
+function makeFakeView(docText: string, sourcePath: string | null = null): EditorView {
 	return {
 		visibleRanges: [{ from: 0, to: docText.length }],
 		state: {
 			doc: { length: docText.length, toString: () => docText },
 			sliceDoc: (from: number, to: number) => docText.slice(from, to),
-			field: () => undefined,
+			field: (key: unknown) =>
+				sourcePath !== null && key === editorInfoField
+					? { file: { path: sourcePath } }
+					: undefined,
 		},
 	} as unknown as EditorView;
 }
@@ -624,6 +631,18 @@ describe("scroll stability (repair cache, identity guard, refresh split)", () =>
 		expect(isPluginOnlyClassChange("internal-link", "")).toBe(false);
 		expect(isPluginOnlyClassChange("internal-link lc-ind-f", "elsewhere lc-ind-f")).toBe(false);
 		expect(isPluginOnlyClassChange("internal-link", "internal-link data-href")).toBe(false);
+		// The unresolved-marker class is within the plugin-diff set too
+		// (single add, combined with a glyph swap, stale clear).
+		expect(isPluginOnlyClassChange("internal-link", `internal-link ${UNRESOLVED_CLASS}`)).toBe(true);
+		expect(isPluginOnlyClassChange(`internal-link ${UNRESOLVED_CLASS}`, "internal-link")).toBe(true);
+		expect(isPluginOnlyClassChange(null, UNRESOLVED_CLASS)).toBe(true);
+		expect(
+			isPluginOnlyClassChange(
+				"internal-link lc-ind-f",
+				`internal-link lc-ind-m ${UNRESOLVED_CLASS}`,
+			),
+		).toBe(true);
+		expect(isPluginOnlyClassChange(`internal-link ${UNRESOLVED_CLASS}`, `internal-link ${INDICATOR_F_CLASS}`)).toBe(true);
 	});
 
 	// --- refreshViews split + backfill chain ---
@@ -1029,6 +1048,200 @@ describe("scroll stability (repair cache, identity guard, refresh split)", () =>
 		(fakeView as unknown as { composing: boolean }).composing = false;
 		driveUpdate(view, fakeView, { viewportChanged: true });
 		expect(manual.pending.size).toBe(1);
+	});
+
+	// --- missing-note (unresolved link) separation ---
+
+	/** Fire the metadataCache "resolved" handler the adapter registered (flips its cold-start gate). */
+	function makeResolutionReady(app: ReturnType<typeof makeApp>): void {
+		const handlers = (app as unknown as {
+			_handlers: Map<string, Handler[]>;
+		})._handlers;
+		const resolved = handlers.get("resolved")?.[0];
+		expect(resolved).toBeDefined();
+		resolved!();
+	}
+
+	it("plain 'muted' mutes WITHOUT marker class; partials stay vivid and unclassed", async () => {
+		const { plugin } = await makeLoadedPlugin();
+		clearPageColors(); // recorded-vs-painted assertions need a clean registry
+		const docText = "See [[Alice]] and [[Bo";
+		treeHolder.tree = wikiTreeFor(docText, 18);
+		// Cold start: before "resolved" fires, verdicts are unknown → vivid.
+		const ViewClass = createLinkColorViewClass(plugin, false);
+		const fakeView = Object.assign(makeFakeView(docText, "note.md"), {
+			dom: { isConnected: true },
+			composing: false,
+			dispatch: vi.fn(),
+		}) as unknown as EditorView;
+		const view = new ViewClass(fakeView);
+		const spansOf = (set: DecorationSet) => {
+			const out: Array<{ from: number; to: number; cls: string; color: string }> = [];
+			const cursor = set.iter();
+			while (cursor.value) {
+				out.push({
+					from: cursor.from,
+					to: cursor.to,
+					cls: ((cursor.value as Decoration).spec.class as string) ?? "",
+					color: (((cursor.value as Decoration).spec.attributes?.style as string) ?? "")
+						.match(/color:(#\w+)/)?.[1] ?? "",
+				});
+				cursor.next();
+			}
+			return out;
+		};
+		const cold = spansOf(view.decorations);
+		expect(cold.every((span) => !span.cls.includes(UNRESOLVED_CLASS))).toBe(true);
+
+		// Index ready, resolver finds nothing → Alice unresolved, "Bo" partial.
+		makeResolutionReady(plugin.app as ReturnType<typeof makeApp>);
+		// Resolution revision change rides the SAME deferred-rebuild path as
+		// indicator bumps: rebuild is deferred, not synchronous.
+		const manual = manualTimerWindow();
+		vi.stubGlobal("window", manual);
+		bumpResolutionRevision();
+		driveUpdate(view, fakeView, {});
+		expect(manual.pending.size).toBe(1);
+		manual.flush();
+
+		// Muted paint for the completed unresolved target — plain 'muted' is
+		// desaturation ONLY, so no marker class; vivid for the partial.
+		const warm = spansOf(view.decorations);
+		const alice = warm.find((span) => span.from === 6 && span.to === 11);
+		expect(alice).toBeDefined();
+		expect(alice!.cls).not.toContain(UNRESOLVED_CLASS);
+		const expectedMuted = muteColor(
+			getColor("Alice", plugin.settings, true, false),
+			plugin.settings.unresolvedMuteStrength / 100,
+			true,
+			plugin.settings,
+		);
+		expect(alice!.color.toLowerCase()).toBe(expectedMuted.toLowerCase());
+		// The page registry must hold ON-SCREEN colors: Alice recorded muted
+		// (exactly what painted; registry keys are lowercased). The partial
+		// "[[Bo" never enters the full-doc scan, so it is not recorded.
+		const recorded = getPageColorMap("note.md");
+		expect(recorded.get("alice")?.toLowerCase()).toBe(expectedMuted.toLowerCase());
+		expect(recorded.has("bo")).toBe(false);
+		const partial = warm.find((span) => span.from === 20 && span.to === 22);
+		expect(partial).toBeDefined();
+		expect(partial!.cls).not.toContain(UNRESOLVED_CLASS);
+		expect(partial!.color.toLowerCase()).not.toBe(expectedMuted.toLowerCase());
+		// The partial's vivid color still honors the WCAG conform.
+		expect(contrastRatio(partial!.color, pageRepair.THEME_BACKGROUNDS.dark))
+			.toBeGreaterThanOrEqual(pageRepair.MIN_CONTRAST_RATIO);
+	});
+
+	it("'muted+marked' mutes AND marks the completed target's spans", async () => {
+		const { plugin } = await makeLoadedPlugin({ unresolvedStyle: "muted+marked" });
+		const docText = "See [[Alice]] here";
+		treeHolder.tree = linkTreeFor(docText);
+		makeResolutionReady(plugin.app as ReturnType<typeof makeApp>);
+		const ViewClass = createLinkColorViewClass(plugin, false);
+		const view = new ViewClass(makeFakeView(docText, "note.md"));
+		const spans: Array<{ cls: string; color: string }> = [];
+		const cursor = view.decorations.iter();
+		while (cursor.value) {
+			spans.push({
+				cls: ((cursor.value as Decoration).spec.class as string) ?? "",
+				color: (((cursor.value as Decoration).spec.attributes?.style as string) ?? "")
+					.match(/color:(#\w+)/)?.[1] ?? "",
+			});
+			cursor.next();
+		}
+		const target = spans.find((span) => span.cls.includes("consistent-link-target"));
+		expect(target).toBeDefined();
+		expect(target!.cls).toContain(UNRESOLVED_CLASS);
+		const expectedMuted = muteColor(
+			getColor("Alice", plugin.settings, true, false),
+			plugin.settings.unresolvedMuteStrength / 100,
+			true,
+			plugin.settings,
+		);
+		expect(target!.color.toLowerCase()).toBe(expectedMuted.toLowerCase());
+		// The registry holds the on-screen (muted) color for this style too.
+		expect(getPageColorMap("note.md").get("alice")?.toLowerCase()).toBe(
+			expectedMuted.toLowerCase(),
+		);
+	});
+
+	it("unresolvedStyle 'native' emits no mark for unresolved targets", async () => {
+		const { plugin } = await makeLoadedPlugin({
+			unresolvedStyle: "native",
+		});
+		clearPageColors(); // recorded-vs-painted assertions need a clean registry
+		const docText = "See [[Alice]] here";
+		treeHolder.tree = linkTreeFor(docText);
+		makeResolutionReady(plugin.app as ReturnType<typeof makeApp>);
+		bumpResolutionRevision();
+		const ViewClass = createLinkColorViewClass(plugin, false);
+		const view = new ViewClass(makeFakeView(docText, "note.md"));
+		const decos = decodeDecorations(view.decorations);
+		// No decoration at all for the unresolved span: Obsidian's own
+		// unresolved styling shows through untouched.
+		expect(decos.every((d) => !d.includes(UNRESOLVED_CLASS))).toBe(true);
+		expect(decos.some((d) => d.startsWith("6..11 "))).toBe(false);
+		// 'native' paints nothing of ours, so the registry keeps the vivid
+		// base for Alice (pre-feature behavior for unresolved targets;
+		// registry keys are lowercased).
+		const vivid = getColor("Alice", plugin.settings, true, false);
+		expect(getPageColorMap("note.md").get("alice")?.toLowerCase()).toBe(
+			vivid.toLowerCase(),
+		);
+	});
+
+	it("created targets snap back to vivid and lose the marker after re-resolve", async () => {
+		const { plugin, app } = await makeLoadedPlugin({
+			unresolvedStyle: "muted+marked",
+		});
+		const docText = "See [[Alice]] here";
+		treeHolder.tree = linkTreeFor(docText);
+		makeResolutionReady(plugin.app as ReturnType<typeof makeApp>);
+		const ViewClass = createLinkColorViewClass(plugin, false);
+		const view = new ViewClass(makeFakeView(docText, "note.md"));
+		expect(
+			decodeDecorations(view.decorations).some((d) => d.includes(UNRESOLVED_CLASS)),
+		).toBe(true);
+
+		// The note comes into existence: point the resolver at a real dest and
+		// bump the revision the way the adapter's (debounced) invalidation does;
+		// its event pipeline is covered by the adapter's own tests.
+		(
+			app.metadataCache as unknown as {
+				getFirstLinkpathDest: () => { path: string };
+			}
+		).getFirstLinkpathDest = () => ({ path: "Alice.md" });
+		const fakeView = Object.assign(makeFakeView(docText, "note.md"), {
+			dom: { isConnected: true },
+			composing: false,
+			dispatch: vi.fn(),
+		}) as unknown as EditorView;
+		// The adapter's debounced invalidation = wholesale memo clear + bump
+		// (+ debounced repaint dispatch); replay that signal here.
+		plugin.linkResolutionAdapter!.resetState();
+		bumpResolutionRevision();
+		const manual = manualTimerWindow();
+		vi.stubGlobal("window", manual);
+		driveUpdate(view, fakeView, {});
+		manual.flush(); // deferred rebuild fires against the resolved index
+		expect(
+			decodeDecorations(view.decorations).some((d) => d.includes(UNRESOLVED_CLASS)),
+		).toBe(false);
+		// The color snapped back to the vivid base (unmuted, in the repair walk).
+		const span = view.decorations.iter();
+		let paintedColor = "";
+		while (span.value) {
+			if (((span.value as Decoration).spec.class as string)?.includes("consistent-link-target")) {
+				paintedColor =
+					(((span.value as Decoration).spec.attributes?.style as string) ?? "")
+						.match(/color:(#\w+)/)?.[1] ?? "";
+				break;
+			}
+			span.next();
+		}
+		expect(paintedColor.toLowerCase()).toBe(
+			getColor("Alice", plugin.settings, true, false).toLowerCase(),
+		);
 	});
 
 });
